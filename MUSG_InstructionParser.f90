@@ -627,6 +627,7 @@ module MUSG_InstructionParser
         character(MAX_INST) :: AssignWELtoSWF_CMD = 'swf well'
         character(MAX_INST) :: AssignCriticalDepthtoSWF_CMD = 'swf critical depth'
         character(MAX_INST) :: AssignCriticalDepthtoCellsSide1_CMD = 'swf critical depth with sidelength1'
+        character(MAX_INST) :: AssignDRTtoSWF_CMD = 'swf drain return'
         character(MAX_INST) :: AssignGSTRtoSWF_CMD = 'swf gstr'
         character(MAX_INST) :: AssignSWBCZoneName_CMD = 'swbc zone name'
         
@@ -681,6 +682,9 @@ module MUSG_InstructionParser
             
         else if(index(instruction, AssignWELtoSWF_CMD) /= 0) then
             call AssignWELtoDomain(FnumMUT,Modflow,Modflow.SWF)
+
+        else if(index(instruction, AssignDRTtoSWF_CMD) /= 0) then
+            call AssignDRTtoDomain(FnumMUT,Modflow,Modflow.SWF)
             
         else if(index(instruction, AssignCriticalDepthtoSWF_CMD) /= 0) then
             call AssignCriticalDepthtoDomain(Modflow,Modflow.SWF)

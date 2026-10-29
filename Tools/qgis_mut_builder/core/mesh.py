@@ -833,7 +833,7 @@ def mut_snippet(
     *,
     has_outlet: bool = False,
 ) -> str:
-    """MUT instructions for a model folder two levels below the project folder (e.g. ``2_models/<model>``)."""
+    """MUT instructions for a model folder two levels below the project folder (e.g. ``3_models/<model>``)."""
     rel = f"..\\..\\2_mesh\\{spec.slug}\\{spec.slug}"
     text = (
         f"! Delaunay mesh '{spec.name}' from MUT Model Builder; the path assumes the model folder is\n"

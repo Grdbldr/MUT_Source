@@ -32,7 +32,9 @@ from qgis.PyQt.QtWidgets import (
 from ..core.mesh import mesh_outputs, preview
 from ..core.project import MeshSpec, Project
 from ..core.qgis_project import bind_open_qgz, populate_mesh, refresh_qgz, release_mesh_layers
+from ..core.settings_persist import merge_mesh_gridding
 from .focus_dialog import FocusAreaDialog
+from .settings_ui import remember_name, select_combo_name
 from .task import MeshTask
 from .wizard import SETTINGS, _spin
 
@@ -140,12 +142,16 @@ class MeshDialog(QDialog):
         self.log.setReadOnly(True)
         layout.addWidget(self.progress)
         layout.addWidget(self.log, 1)
-        self.finished.connect(lambda _result: self.cleanup())
+        self.finished.connect(self._on_finished)
 
         start = FocusAreaDialog.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/mesh_project", "", type=str)
         if start and Path(start).is_file():
             self.yaml.setFilePath(str(start))
         self.update_buttons()
+
+    def _on_finished(self, _result: int = 0) -> None:
+        self.persist_settings()
+        self.cleanup()
 
     def busy(self) -> bool:
         return self.task is not None
@@ -173,14 +179,22 @@ class MeshDialog(QDialog):
             return
         QgsSettings().setValue(f"{SETTINGS}/mesh_project", path)
         self.project = project
+        names = [m.name for m in project.meshes]
         self.name.blockSignals(True)
-        self.name.addItems([m.name for m in project.meshes])
-        self.name.setEditText("")
+        self.name.clear()
+        self.name.addItems(names)
         self.name.blockSignals(False)
-        self.show_preview()
+        chosen = select_combo_name(self.name, names, "mesh_last")
+        if chosen:
+            self.name_changed(chosen)
+        else:
+            self.show_preview()
 
     def name_changed(self, name: str) -> None:
-        spec = self.project.get_mesh(name.strip()) if self.project and name.strip() else None
+        name = name.strip()
+        if name:
+            remember_name("mesh_last", name)
+        spec = self.project.get_mesh(name) if self.project and name else None
         if spec is not None:
             for box, value in (
                 (self.spacing, spec.boundary_spacing_m),
@@ -197,17 +211,40 @@ class MeshDialog(QDialog):
 
     def trial_spec(self) -> MeshSpec:
         existing = self.project.get_mesh(self.mesh_name()) if self.project and self.mesh_name() else None
-        return MeshSpec(
+        return merge_mesh_gridding(
+            existing,
             name=self.mesh_name() or "mesh",
             boundary_spacing_m=self.spacing.value(),
             boundary_tolerance_m=self.tolerance.value(),
             interior_points=self.points.value(),
             smoothing_iterations=self.smooth_max.value(),
             smoothing_tolerance_m=self.smooth_tol.value(),
-            streams=None,
-            stream_mode="none",
-            cln_xyz_file=existing.cln_xyz_file if existing else "",
+            fixed_points_file=self.file.filePath().strip() or (existing.fixed_points_file if existing else ""),
         )
+
+    def persist_settings(self) -> None:
+        """Write current gridding controls into project.yaml for the selected mesh name."""
+        if self.project is None or not self.mesh_name():
+            return
+        existing = self.project.get_mesh(self.mesh_name())
+        if existing is None:
+            return
+        try:
+            spec = merge_mesh_gridding(
+                existing,
+                name=existing.name,
+                boundary_spacing_m=self.spacing.value(),
+                boundary_tolerance_m=self.tolerance.value(),
+                interior_points=self.points.value(),
+                smoothing_iterations=self.smooth_max.value(),
+                smoothing_tolerance_m=self.smooth_tol.value(),
+                fixed_points_file=self.file.filePath().strip() or existing.fixed_points_file,
+            )
+            self.project.set_mesh(spec)
+            self.project.save()
+            remember_name("mesh_last", spec.name)
+        except (OSError, ValueError, TypeError):
+            pass
 
     def show_preview(self) -> None:
         self.update_buttons()
@@ -296,6 +333,8 @@ class MeshDialog(QDialog):
         except (RuntimeError, OSError, ValueError) as exc:
             self.append(str(exc))
         bind_open_qgz(task.project)
+        self.project = task.project
+        remember_name("mesh_last", task.spec.name)
         if self.name.findText(task.spec.name) < 0:
             self.name.blockSignals(True)
             self.name.addItem(task.spec.name)

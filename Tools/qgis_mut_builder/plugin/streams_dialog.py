@@ -37,8 +37,10 @@ from ..core.qgis_project import (
     release_streams_preview,
     streams_layer,
 )
+from ..core.settings_persist import merge_mesh_streams
 from ..core.streams import SOURCE_LABELS
 from .focus_dialog import FocusAreaDialog
+from .settings_ui import remember_name, select_combo_name
 from .task import ClnExportTask, MeshTask, StreamMapTask, StreamsTask
 from .wizard import SETTINGS, _spin
 
@@ -113,7 +115,7 @@ class StreamsDialog(QDialog):
         self.log.setReadOnly(True)
         layout.addWidget(self.progress)
         layout.addWidget(self.log, 1)
-        self.finished.connect(lambda _result: self.cleanup())
+        self.finished.connect(self._on_finished)
 
         start = FocusAreaDialog.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/streams_project", "", type=str)
         if not start:
@@ -121,6 +123,10 @@ class StreamsDialog(QDialog):
         if start and Path(start).is_file():
             self.yaml.setFilePath(str(start))
         self.update_buttons()
+
+    def _on_finished(self, _result: int = 0) -> None:
+        self.persist_settings()
+        self.cleanup()
 
     def _streams_box(self) -> QGroupBox:
         box = QGroupBox("Stream options")
@@ -322,24 +328,41 @@ class StreamsDialog(QDialog):
         QgsSettings().setValue(f"{SETTINGS}/streams_project", path)
         self.project = project
         built = self._built_meshes(project)
+        names = [m.name for m in built]
         self.name.blockSignals(True)
-        self.name.addItems([m.name for m in built])
-        if built:
-            self.name.setCurrentIndex(0)
-        else:
-            self.name.setEditText("")
+        self.name.clear()
+        self.name.addItems(names)
         self.name.blockSignals(False)
-        if built:
-            self.name_changed(built[0].name)
+        chosen = select_combo_name(self.name, names, "streams_last")
+        if chosen:
+            self.name_changed(chosen)
         else:
             self.refresh_summary()
 
     def name_changed(self, name: str) -> None:
         self._last_network = None
-        spec = self.project.get_mesh(name.strip()) if self.project and name.strip() else None
+        name = name.strip()
+        if name:
+            remember_name("streams_last", name)
+        spec = self.project.get_mesh(name) if self.project and name else None
         if spec is not None:
             self.set_stream_options(spec.streams, spec.stream_mode if spec.stream_mode != "none" else "cln")
         self.refresh_summary()
+
+    def persist_settings(self) -> None:
+        """Write current stream options into project.yaml for the selected built mesh."""
+        if self.project is None or not self.mesh_name():
+            return
+        existing = self.project.get_mesh(self.mesh_name())
+        if existing is None:
+            return
+        try:
+            spec = merge_mesh_streams(existing, self.stream_options(), self.stream_mode())
+            self.project.set_mesh(spec)
+            self.project.save()
+            remember_name("streams_last", spec.name)
+        except (OSError, ValueError, TypeError):
+            pass
 
     def trial_spec(self) -> MeshSpec:
         existing = self.project.get_mesh(self.mesh_name()) if self.project and self.mesh_name() else None
@@ -524,6 +547,7 @@ class StreamsDialog(QDialog):
             self.append(task.error or "CLN export failed.")
             return
         self.project = task.project
+        remember_name("streams_last", task.spec.name)
         snippet = task.result.outputs.get("snippet")
         if snippet is not None and snippet.exists():
             self.append(f"CLN MUT instructions: {snippet}")
@@ -539,6 +563,7 @@ class StreamsDialog(QDialog):
             self.append(task.error or "Stream mapping failed.")
             return
         self.project = task.project
+        remember_name("streams_last", task.spec.name)
         populate_mesh(QgsProject.instance(), task.project, task.spec)
         try:
             self.append(refresh_qgz(task.project))
@@ -571,6 +596,7 @@ class StreamsDialog(QDialog):
         if snippet.exists():
             self.append(snippet.read_text(encoding="utf-8"))
         self.project = task.project
+        remember_name("streams_last", task.spec.name)
         self.refresh_summary()
 
     def cancel(self) -> None:

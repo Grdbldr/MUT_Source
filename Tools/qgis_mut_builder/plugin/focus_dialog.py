@@ -48,6 +48,8 @@ from ..core.focus import define_focus, describe, focus_outputs, preview_summary
 from ..core.geo import MAX_FOCUS_RES_M
 from ..core.project import FocusArea, Project
 from ..core.qgis_project import bind_open_qgz, populate_focus, refresh_qgz, release_focus_layers
+from ..core.settings_persist import merge_focus_settings
+from .settings_ui import remember_name, select_combo_name
 from .task import FocusTask
 from .wizard import SETTINGS, _spin, confirm_grid_size
 
@@ -254,12 +256,16 @@ class FocusAreaDialog(QDialog):
         self.outlet_marker.setIconSize(12)
         self.outlet_marker.setPenWidth(3)
         self.outlet_marker.hide()
-        self.finished.connect(lambda _result: self.cleanup())
+        self.finished.connect(self._on_finished)
 
         start = self.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/focus_project", "", type=str)
         if start and Path(start).is_file():
             self.yaml.setFilePath(str(start))
         self.update_buttons()
+
+    def _on_finished(self, _result: int = 0) -> None:
+        self.persist_settings()
+        self.cleanup()
 
     @staticmethod
     def open_project_yaml() -> Path | None:
@@ -372,18 +378,34 @@ class FocusAreaDialog(QDialog):
         self.res.blockSignals(True)
         self.res.setValue(project.options.fine_resolution_m)
         self.res.blockSignals(False)
+        names = [f.name for f in project.focus_areas]
         self.name.blockSignals(True)
-        self.name.addItems([f.name for f in project.focus_areas])
-        self.name.setEditText("")
+        self.name.clear()
+        self.name.addItems(names)
         self.name.blockSignals(False)
         crs = QgsCoordinateReferenceSystem(f"EPSG:{project.epsg}")
         self.region_band.setToGeometry(QgsGeometry.fromRect(QgsRectangle(*project.regional_grid().bounds)), crs)
         existing = ", ".join(f"{f.name} ({f.status})" for f in project.focus_areas) or "none yet"
         self.summary.setText(f"<b>{project.name}</b> (green: regional grid). Focus areas: {existing}.")
-        self.show_preview()
+        chosen = select_combo_name(self.name, names, "focus_last")
+        if chosen:
+            self.name_changed(chosen)
+        else:
+            self.show_preview()
+
+    def set_method_from_mode(self, mode: str) -> None:
+        """Select the method radio that matches a saved FocusArea.mode."""
+        ui_mode = "feature" if mode in ("feature", "feature_watershed") else mode
+        for button in self.group.buttons():
+            if button.property("method") == ui_mode:
+                button.setChecked(True)
+                break
 
     def name_changed(self, name: str) -> None:
-        focus = self.project.get_focus(name.strip()) if self.project and name.strip() else None
+        name = name.strip()
+        if name:
+            remember_name("focus_last", name)
+        focus = self.project.get_focus(name) if self.project and name else None
         if focus is None:
             self.saved = False
             self.update_buttons()
@@ -397,6 +419,16 @@ class FocusAreaDialog(QDialog):
             box.blockSignals(True)
             box.setValue(value)
             box.blockSignals(False)
+        self.set_method_from_mode(focus.mode)
+        if focus.mode == "file" and focus.source:
+            self.file.blockSignals(True)
+            self.file.setFilePath(focus.source)
+            self.file.blockSignals(False)
+        if focus.feature_name:
+            self.feature_name.setText(focus.feature_name)
+        idx = self.delineation.findData(focus.delineation)
+        if idx >= 0:
+            self.delineation.setCurrentIndex(idx)
         self.pending = {
             "geometry": saved["geometry"],
             "mode": focus.mode,
@@ -410,6 +442,26 @@ class FocusAreaDialog(QDialog):
         self.saved = True
         self.report_path = focus_outputs(self.project, focus)["report"]
         self.show_preview(zoom=True)
+
+    def persist_settings(self) -> None:
+        """Write margin/resolution and lake option into project.yaml for the selected focus."""
+        if self.project is None:
+            return
+        try:
+            self.project.options.lake_bathymetry = self.lakes.isChecked()
+            name = self.focus_name()
+            existing = self.project.get_focus(name) if name else None
+            if existing is not None:
+                focus = merge_focus_settings(
+                    existing,
+                    margin_m=self.margin.value(),
+                    resolution_m=self.res.value(),
+                )
+                self.project.set_focus(focus)
+                remember_name("focus_last", focus.name)
+            self.project.save()
+        except (OSError, ValueError, TypeError):
+            pass
 
     def settings_changed(self) -> None:
         self.saved = False
@@ -671,6 +723,7 @@ class FocusAreaDialog(QDialog):
         if not confirm_grid_size(self, "Focus area", summary["level"], summary["warning"]):
             return
         focus = define_focus(self.project, self.trial_focus(), self.pending["geometry"], self.pending["citation"])
+        remember_name("focus_last", focus.name)
         if self.name.findText(focus.name) < 0:
             self.name.blockSignals(True)
             self.name.addItem(focus.name)

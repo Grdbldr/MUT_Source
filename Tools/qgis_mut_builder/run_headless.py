@@ -16,6 +16,7 @@
     python-qgis-ltr.bat run_headless.py mesh C:\\Work\\Site\\project.yaml --name Regional --streams auto --stream-mode embedded
     python-qgis-ltr.bat run_headless.py build C:\\Work\\Site\\project.yaml --mesh Regional --name Regional
     python-qgis-ltr.bat run_headless.py build C:\\Work\\Site\\project.yaml --mesh Regional --name Regional --climate average
+    python-qgis-ltr.bat run_headless.py restart-heads --source C:\\Work\\Site\\3_models\\Coarse --target C:\\Work\\Site\\3_models\\Fine
     python-qgis-ltr.bat run_headless.py run C:\\Work\\Site\\project.yaml --climate-retrieval on
 
 ``init`` writes a new project.yaml (output folder defaults to the YAML folder).
@@ -37,7 +38,9 @@ runs on remeshes until free-node moves fall below ``--smooth-tol-m`` (default 0.
 (default 10). With ``--streams`` (default ``--stream-mode cln``) it keeps the built mesh and writes
 ``Streams_CLN.xyzList``; use ``--stream-mode mapped`` to keep the mesh and write SWF ``.nchos`` (no CLN), or
 ``--stream-mode embedded`` to rebuild with fixed stream nodes. ``streams`` only finds and ranks them into a preview
-GeoPackage. ``build`` writes ``2_models/<name>/_build.mut`` and elevation list files.
+GeoPackage. ``build`` writes ``3_models/<name>/_build.mut``, ``_post.mut`` and elevation list files.
+``restart-heads`` does not use a project.yaml: it copies or 3D-kriges final heads from a
+completed model folder onto another built model and patches that model's ``_build.mut``.
 Set OPENTOPOGRAPHY_API_KEY to enable the OpenTopography fallbacks.
 """
 
@@ -174,10 +177,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     st.add_argument("--refresh", action="store_true", help="Ignore cached stream downloads")
     _stream_args(st, "Stream source (default auto)", default="auto")
 
-    bu = sub.add_parser("build", help="Write 2_models/<name>/_build.mut from a built mesh and regional surfaces")
+    bu = sub.add_parser(
+        "build",
+        help="Write 3_models/<name>/_build.mut and _post.mut from a built mesh and regional surfaces",
+    )
     bu.add_argument("yaml", type=Path)
     bu.add_argument("--mesh", required=True, help="Built mesh name")
-    bu.add_argument("--name", required=True, help="Model folder name under 2_models/")
+    bu.add_argument("--name", required=True, help="Model folder name under 3_models/")
     bu.add_argument("--no-swf", action="store_true", help="Omit the SWF domain")
     bu.add_argument("--no-cln", action="store_true", help="Omit CLN even if Streams_CLN.xyzList exists")
     bu.add_argument("--no-streams", action="store_true", help="Omit SWF choose cells from gb nodes (.nchos)")
@@ -191,7 +197,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--lake-level-obs",
         choices=("on", "off"),
         default="on",
-        help="SWF observation points at deepest bathymetry cell of each corrected lake (default on)",
+        help="SWF observation points at deepest bathymetry cell of each named corrected lake (default on)",
+    )
+    bu.add_argument(
+        "--flow-control",
+        choices=("on", "off"),
+        default="off",
+        help="SWF drain-return flow control at recognized dams (DRT; default off)",
+    )
+    bu.add_argument(
+        "--initial-heads",
+        choices=("hydro", "surface"),
+        default="hydro",
+        help="GWF/SWF initial conditions: drain-anchored hydro (default) or legacy surface elevation + thin film",
+    )
+
+    rh = sub.add_parser(
+        "restart-heads",
+        help="Copy or 3D-krige final heads from a completed run onto another built model",
+    )
+    rh.add_argument("--source", type=Path, required=True, help="Completed model folder (GSF + *_FinalHeads.csv)")
+    rh.add_argument("--target", type=Path, required=True, help="Built model folder to receive starting-head CSVs")
+    rh.add_argument(
+        "--neighbors",
+        type=int,
+        default=32,
+        help="Nearest source cells used when a domain mesh differs (default 32)",
     )
     return parser.parse_args(argv)
 
@@ -509,6 +540,18 @@ def _streams(args, project: Project) -> int:
     return 0
 
 
+def _restart_heads(args) -> int:
+    from core.restart_heads import restart_from_run
+
+    restart_from_run(
+        args.source,
+        args.target,
+        neighbors=args.neighbors,
+        log=_log,
+    )
+    return 0
+
+
 def _build(args, project: Project) -> int:
     from core.mut_build import build_mut_project
     from core.project import ModelSpec
@@ -525,6 +568,8 @@ def _build(args, project: Project) -> int:
         include_stream_nchos=not args.no_streams,
         climate=args.climate,
         lake_level_obs=args.lake_level_obs == "on",
+        flow_control_structures=args.flow_control == "on",
+        initial_heads=args.initial_heads,
     )
     result = build_mut_project(project, spec, model, log=_log)
     _log(f"Model folder: {result.model_dir}")
@@ -540,6 +585,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.delineate is not None:
             _list(bnd.river_outlets(candidates[args.delineate], _near(args), _log))
         return 0
+
+    if args.command == "restart-heads":
+        return _restart_heads(args)
 
     yaml_path: Path = args.yaml.resolve()
     if args.command == "init":

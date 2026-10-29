@@ -144,6 +144,7 @@ module MUSG !
     character(MAX_INST) :: AssignWELtoSWF_CMD		            =   'swf well'
     character(MAX_INST) :: AssignCriticalDepthtoSWF_CMD         =   'swf critical depth'
     character(MAX_INST) :: AssignCriticalDepthtoCellsSide1_CMD	=   'swf critical depth with sidelength1'
+    character(MAX_INST) :: AssignDRTtoSWF_CMD                   =   'swf drain return'
     character(MAX_INST) :: AssignSWBCZoneName_CMD	            =   'swbc zone name'
     character(MAX_INST) :: AssignCHDtoCLN_CMD                   =   'cln constant head'
     character(MAX_INST) :: AssignWELtoCLN_CMD		            =   'cln well'
@@ -509,6 +510,7 @@ module MUSG !
                     
                     if(modflow.iCHD>0) call WriteCHDFile(Modflow)
                     if(modflow.iDRN>0) call WriteDRNFile(Modflow)
+                    if(modflow%iDRT>0) call WriteDRTFile(Modflow)
                     if(modflow%iGSTR>0) call WriteGSTRFile(Modflow)
                     ! USG VEL package: binary domain velocities for post Tecplot (requires VEL-capable USG)
                     if(Modflow%GWF%nCells > 0 .or. Modflow%CLN%nCells > 0 .or. Modflow%SWF%nCells > 0) then
@@ -520,6 +522,7 @@ module MUSG !
                         do i=2,Modflow.nPeriods
                             if(modflow.iCHD>0 .and. Modflow%nTransCHD==0) write(modflow.iCHD,'(i10)') -1
                             if(modflow.iDRN>0) write(modflow.iDRN,'(i10)') -1
+                            if(modflow%iDRT>0) write(modflow%iDRT,'(i10)') -1
                             if(modflow.iRCH>0) write(modflow.iRCH,'(i10)') -1
                             if(modflow.iWel>0) write(modflow.iWel,'(3(i10))') -1, 0 -1
                             if(modflow.iSWBC>0) write(modflow.iSWBC,'(i10)') -1
@@ -761,6 +764,7 @@ module MUSG !
                     index(instruction, AssignTransientRCHtoSWF_CMD) /= 0 .or. &
                     index(instruction, AssignGSTRtoSWF_CMD) /= 0 .or. &
                     index(instruction, AssignWELtoSWF_CMD) /= 0 .or. &
+                    index(instruction, AssignDRTtoSWF_CMD) /= 0 .or. &
                     index(instruction, AssignCriticalDepthtoSWF_CMD) /= 0 .or. &
                     index(instruction, AssignCriticalDepthtoCellsSide1_CMD) /= 0 .or. &
                     index(instruction, AssignSWBCZoneName_CMD) /= 0 .or. &
@@ -4286,6 +4290,9 @@ module MUSG !
         
         call CreateStepPeriodTimeFile(Modflow)
 
+        ! Prefer times present in the head binary (OC NPTIMES plus any Run.Control dumps)
+        ! over the build-time OC list alone; Tecplot SOLUTIONTIME uses these values.
+        call DiscoverBinaryOutputTimes(Modflow)
         
         call ReadBinary_HDS_File(Modflow,Modflow.GWF)
         call ReadBinary_DDN_File(Modflow,Modflow.GWF)
@@ -13613,6 +13620,159 @@ module MUSG !
 
 
         
+    subroutine DiscoverBinaryOutputTimes(Modflow)
+        ! Scan HDS to count dumps and collect TOTIM.  OC NPTIMES is only the scheduled
+        ! list; Run.Control "write output files" appends extra records without advancing
+        ! ITIMOT.  Post Tecplot zones must follow the binary, not NPTIMES alone.
+        implicit none
+        type (ModflowProject) Modflow
+
+        integer(i4) :: iu, nFound, cap, ios, k, nndlay, nstrt, ilay, idum
+        integer(i4) :: kstp, kper, ncols, nrows, ncells
+        integer(i4) :: ntimeWas
+        real(sp) :: pertims, totims
+        real(sp), allocatable :: timesFound(:), tmp(:), buf(:)
+        character*16 :: text
+        character(128) :: fname
+        logical :: isGwf
+
+        iu = 0
+        fname = ' '
+        isGwf = .false.
+        if(Modflow%GWF%iHDS > 0) then
+            iu = Modflow%GWF%iHDS
+            fname = Modflow%GWF%FNameHDS
+            isGwf = .true.
+            ncells = NODES
+        else if(Modflow%SWF%iHDS > 0) then
+            iu = Modflow%SWF%iHDS
+            fname = Modflow%SWF%FNameHDS
+            ncells = Modflow%SWF%nCells
+        else if(Modflow%CLN%iHDS > 0) then
+            iu = Modflow%CLN%iHDS
+            fname = Modflow%CLN%FNameHDS
+            ncells = Modflow%CLN%nCells
+        end if
+        if(iu <= 0 .or. ncells <= 0) return
+
+        rewind(iu)
+        allocate(buf(ncells))
+        nFound = 0
+        cap = max(64, Modflow%ntime)
+        allocate(timesFound(cap))
+
+        if(isGwf) then
+            scan_gwf: do
+                do k=1,NLAY
+                    NNDLAY = NODLAY(K)
+                    NSTRT = NODLAY(K-1)+1
+                    read(iu,iostat=ios) kstp,kper,pertims,totims,text,nstrt,nndlay,ilay
+                    if(ios /= 0) then
+                        if(k == 1) exit scan_gwf
+                        ! Drop the partial time already recorded for layer 1
+                        if(nFound > 0) nFound = nFound - 1
+                        call WarnMsg('Incomplete GWF head dump while scanning '//trim(fname)// &
+                            '; using times found before the truncated record.')
+                        exit scan_gwf
+                    end if
+                    read(iu,iostat=ios) (buf(idum),idum=NSTRT,NNDLAY)
+                    if(ios /= 0) then
+                        if(k == 1) then
+                            ! header ok but data missing — do not count this time
+                        else if(nFound > 0) then
+                            nFound = nFound - 1
+                        end if
+                        call WarnMsg('Incomplete GWF head data while scanning '//trim(fname))
+                        exit scan_gwf
+                    end if
+                    if(k == 1) then
+                        ! STATUS=UNKNOWN HDS files are not truncated: a shorter new run
+                        ! overwrites the prefix but a longer prior run's tail remains.
+                        ! Stop at the first TOTIM decrease so Tecplot uses only the
+                        ! latest contiguous dump sequence (includes Run.Control dumps).
+                        if(nFound > 0) then
+                            if(totims < timesFound(nFound) - 1.0e-3_sp) then
+                                write(TmpSTR,'(a,1pg12.5,a,1pg12.5,a)') &
+                                    '  Ignoring stale HDS tail at TOTIM=',totims, &
+                                    ' (after ',timesFound(nFound),')'
+                                call Msg(TmpSTR)
+                                exit scan_gwf
+                            end if
+                        end if
+                        if(nFound >= cap) then
+                            allocate(tmp(cap*2))
+                            tmp(1:cap) = timesFound(1:cap)
+                            call move_alloc(tmp, timesFound)
+                            cap = size(timesFound)
+                        end if
+                        nFound = nFound + 1
+                        timesFound(nFound) = totims
+                    end if
+                end do
+            end do scan_gwf
+        else
+            scan_other: do
+                idum = 1
+                read(iu,iostat=ios) kstp,kper,pertims,totims,text,ncols,nrows,ilay
+                if(ios /= 0) exit scan_other
+                read(iu,iostat=ios) (buf(idum),idum=1,ncells)
+                if(ios /= 0) then
+                    call WarnMsg('Incomplete head data while scanning '//trim(fname))
+                    exit scan_other
+                end if
+                if(nFound > 0) then
+                    if(totims < timesFound(nFound) - 1.0e-3_sp) then
+                        write(TmpSTR,'(a,1pg12.5,a,1pg12.5,a)') &
+                            '  Ignoring stale HDS tail at TOTIM=',totims, &
+                            ' (after ',timesFound(nFound),')'
+                        call Msg(TmpSTR)
+                        exit scan_other
+                    end if
+                end if
+                if(nFound >= cap) then
+                    allocate(tmp(cap*2))
+                    tmp(1:cap) = timesFound(1:cap)
+                    call move_alloc(tmp, timesFound)
+                    cap = size(timesFound)
+                end if
+                nFound = nFound + 1
+                timesFound(nFound) = totims
+            end do scan_other
+        end if
+
+        rewind(iu)
+        deallocate(buf)
+
+        if(nFound <= 0) then
+            deallocate(timesFound)
+            return
+        end if
+
+        ntimeWas = Modflow%ntime
+        if(allocated(Modflow%TIMOT)) deallocate(Modflow%TIMOT)
+        allocate(Modflow%TIMOT(nFound+1))
+        Modflow%TIMOT(1:nFound) = timesFound(1:nFound)
+        Modflow%TIMOT(nFound+1) = 1.0e20
+        Modflow%ntime = nFound
+        deallocate(timesFound)
+
+        call Msg(' ')
+        write(TmpSTR,'(a,i0,a,a)') 'Binary head file has ',nFound,' output time(s): ',trim(fname)
+        call Msg(TmpSTR)
+        if(ntimeWas > 0 .and. nFound /= ntimeWas) then
+            write(TmpSTR,'(a,i0,a,i0,a)') &
+                '  (OC NPTIMES was ',ntimeWas,'; using ',nFound, &
+                ' binary dump times for Tecplot zones, including any Run.Control dumps)'
+            call Msg(TmpSTR)
+        else if(ntimeWas <= 0) then
+            call Msg('  (no OC NPTIMES; using binary dump times for Tecplot zones)')
+        end if
+        do k=1,nFound
+            write(TmpSTR,'(a,i0,a,'//FMT_R8//')') '    time ',k,': ',real(Modflow%TIMOT(k),kind=dp)
+            call Msg(TmpSTR)
+        end do
+    end subroutine DiscoverBinaryOutputTimes
+
     subroutine ReadBinary_HDS_File(Modflow, domain)
         implicit none
         

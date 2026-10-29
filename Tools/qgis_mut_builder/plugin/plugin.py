@@ -1,4 +1,4 @@
-"""QGIS plugin entry: regional wizard, focus area, mesh, streams, and Build MUT project actions."""
+"""QGIS plugin entry: regional wizard, focus area, mesh, streams, Build MUT, and restart heads."""
 
 from __future__ import annotations
 
@@ -16,11 +16,13 @@ class MutModelBuilderPlugin:
         self.mesh_action: QAction | None = None
         self.streams_action: QAction | None = None
         self.build_action: QAction | None = None
+        self.restart_action: QAction | None = None
         self.wizard = None
         self.focus_dialog = None
         self.mesh_dialog = None
         self.streams_dialog = None
         self.build_dialog = None
+        self.restart_dialog = None
 
     def initGui(self) -> None:  # noqa: N802 (QGIS API)
         icon = QgsApplication.getThemeIcon("/mActionNewMap.svg")
@@ -56,23 +58,50 @@ class MutModelBuilderPlugin:
         icon = QgsApplication.getThemeIcon("/mActionFileSaveAs.svg")
         self.build_action = QAction(icon, "Build MUT project...", self.iface.mainWindow())
         self.build_action.setToolTip(
-            "Write 2_models/<name>/_build.mut and elevation lists from the open project's mesh and surfaces"
+            "Write 3_models/<name>/_build.mut, _post.mut and elevation lists from the open project's mesh and surfaces"
         )
         self.build_action.triggered.connect(self.open_build_dialog)
         self.iface.addPluginToMenu(MENU, self.build_action)
         self.iface.addToolBarIcon(self.build_action)
 
+        icon = QgsApplication.getThemeIcon("/mActionRefresh.svg")
+        self.restart_action = QAction(icon, "Starting heads from another run...", self.iface.mainWindow())
+        self.restart_action.setToolTip(
+            "Copy or 3D-krige final heads from a completed model onto another built mesh"
+        )
+        self.restart_action.triggered.connect(self.open_restart_dialog)
+        self.iface.addPluginToMenu(MENU, self.restart_action)
+        self.iface.addToolBarIcon(self.restart_action)
+
     def unload(self) -> None:
-        for dialog in (self.wizard, self.focus_dialog, self.mesh_dialog, self.streams_dialog, self.build_dialog):
+        dialogs = (
+            self.wizard,
+            self.focus_dialog,
+            self.mesh_dialog,
+            self.streams_dialog,
+            self.build_dialog,
+            self.restart_dialog,
+        )
+        for dialog in dialogs:
             if dialog is not None:
                 dialog.cleanup()
                 dialog.close()
-        self.wizard = self.focus_dialog = self.mesh_dialog = self.streams_dialog = self.build_dialog = None
-        for action in (self.action, self.focus_action, self.mesh_action, self.streams_action, self.build_action):
+        self.wizard = self.focus_dialog = self.mesh_dialog = None
+        self.streams_dialog = self.build_dialog = self.restart_dialog = None
+        actions = (
+            self.action,
+            self.focus_action,
+            self.mesh_action,
+            self.streams_action,
+            self.build_action,
+            self.restart_action,
+        )
+        for action in actions:
             if action is not None:
                 self.iface.removePluginMenu(MENU, action)
                 self.iface.removeToolBarIcon(action)
-        self.action = self.focus_action = self.mesh_action = self.streams_action = self.build_action = None
+        self.action = self.focus_action = self.mesh_action = None
+        self.streams_action = self.build_action = self.restart_action = None
 
     def open_wizard(self) -> None:
         from .wizard import ModelBuilderWizard
@@ -118,3 +147,12 @@ class MutModelBuilderPlugin:
         self.build_dialog.show()
         self.build_dialog.raise_()
         self.build_dialog.activateWindow()
+
+    def open_restart_dialog(self) -> None:
+        from .restart_dialog import RestartHeadsDialog
+
+        if self.restart_dialog is None or not self.restart_dialog.isVisible():
+            self.restart_dialog = RestartHeadsDialog(self.iface)
+        self.restart_dialog.show()
+        self.restart_dialog.raise_()
+        self.restart_dialog.activateWindow()

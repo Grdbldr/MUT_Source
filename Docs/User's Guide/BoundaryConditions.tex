@@ -68,7 +68,7 @@ To prescribe a head that changes from one stress period to the next (for example
 
 \subsection{Drains}
 \index{Boundary conditions ! drains}
-A drain boundary condition allows water to leave the domain when the cell head is above the drain elevation. Currently only the \gwf\ domain supports drains in \mut.
+A drain boundary condition allows water to leave the domain when the cell head is above the drain elevation. Ordinary drains (\texttt{DRN}) remove water from the model. Drain-return (\texttt{DRT}) removes water from a sink cell and returns a fraction of that outflow to a recipient cell (for example a dam crest routing spill to a downstream node).
 
 \subsubsection{\gwf\ Domain}
 \ins{gwf drain}
@@ -78,6 +78,20 @@ A drain boundary condition allows water to leave the domain when the cell head i
         \item \rnum{DrainK}  [$L$ $T^{-1}$]  Drain conductance.
         \end{enumerate}
           A drain conductance of \rnum{DrainK} is assigned to the chosen cells.  The top elevation of the cell is assigned automatically as the drain elevation.
+    }
+
+\subsubsection{\swf\ Domain (drain return)}
+\index{Boundary conditions ! drain return}
+\ins{swf drain return}
+    {
+        \squish
+        \begin{enumerate}
+        \item \rnum{Elev} [$L$]  Drain (crest) elevation.  Flow begins when the sink-cell head rises above this elevation.
+        \item \rnum{Conductance} [$L^{2}$ $T^{-1}$]  Drain conductance $C$.  Outflow is $C(H-\rnum{Elev})$ when $H>\rnum{Elev}$.
+        \item \rnum{x}, \rnum{y}, \rnum{z} [$L$]  Coordinates of the return (recipient) location.  The nearest \swf\ cell is used.
+        \item \rnum{RFPROP} [$-$]  Fraction of the drain outflow returned to the recipient cell (must be between 0 and 1; use 1 for full return).
+        \end{enumerate}
+          Applies to the currently chosen \swf\ cells (each is a DRT sink).  \mut\ writes a \texttt{.drt} file with the \texttt{RETURNFLOW} option and registers package type \texttt{DRT} in the name file.  Global node numbers include the \gwf\ and \cln\ cell offsets so the recipient may be any domain node that \mfus\ accepts in \texttt{NEQS}.
     }
 
 \subsection{Specified Flux (Wells)}

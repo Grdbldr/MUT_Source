@@ -27,9 +27,32 @@ RECORD_YEARS = 10
 CACHE_DAYS = 7
 LATTICE_DEG = 0.25
 MAX_POINTS = 16
-# LTA "average" climate: one TR spin-up period (Abdul Prism Cell pattern), not hard SS.
-AVERAGE_SPINUP_DAYS = 3000.0
-AVERAGE_OC_TIMES = ("1e-4", "60.", "300.0", "600.0", "900.0", "1200.0", "1500.0", "3000.0")
+# LTA "average" climate: one TR spin-up period (Abdul-style), not hard SS.
+# Build MUT uses a fixed KURT-style duration (~10^4 d) with denser OC times.
+# estimate_ss_spinup_days remains available for reference / tests only.
+# Model time unit is days (_build.mut "units of time").
+SECONDS_PER_DAY = 86400.0
+# Borden sand (GWF.csv material 6): Kh stored as m/s; convert to model m/d.
+BORDEN_K_M_PER_S = 1.0e-5
+BORDEN_K_M_PER_D = BORDEN_K_M_PER_S * SECONDS_PER_DAY  # 0.864 m/d
+BORDEN_SY = 0.34
+# Duration = safety × τ with safety 1 (i.e. duration equals estimated τ), floored
+# at MIN_SPINUP_DAYS. Kept for estimate_ss_spinup_days; Build MUT uses AVERAGE_SPINUP_DAYS.
+SPINUP_SAFETY = 1.0
+# Fallbacks when mesh area / thickness are unavailable at Build MUT time.
+DEFAULT_SPINUP_LENGTH_M = 10_000.0  # ~10 km half-domain scale
+DEFAULT_SPINUP_THICKNESS_M = 20.0
+# Minimum duration (Abdul-scale) so tiny meshes are not under-spun (estimate helper).
+MIN_SPINUP_DAYS = 3000.0
+# Fixed average-climate TR spin-up (KURT-style regional default).
+AVERAGE_SPINUP_DAYS = 10000.0
+# ATS: TMAXAT=60 d, TADJAT=1.1; tiny starting Δt / TMINAT so stiff first steps can cut.
+AVERAGE_ATS_TADJAT = 1.1
+AVERAGE_ATS_TMAXAT_DAYS = 60.0
+AVERAGE_ATS_DELTAT_DAYS = 1.0e-7
+AVERAGE_ATS_TMINAT_DAYS = 1.0e-7
+# Fixed OC save times for average climate (days); last matches AVERAGE_SPINUP_DAYS.
+AVERAGE_OC_TIMES = ("1e-4", "60", "300", "1000", "3000", "10000")
 DAYMET_NA = GeoBBox(-178.0, 14.0, -52.0, 83.0)
 DAYMET_PIXEL = "https://daymet.ornl.gov/single-pixel/api/data"
 OPEN_METEO = "https://archive-api.open-meteo.com/v1/archive"
@@ -425,6 +448,65 @@ def net_recharge_m_per_d(lta: dict) -> tuple[float, bool]:
     return raw, False
 
 
+def estimate_ss_spinup_days(
+    area_m2: float | None = None,
+    thickness_m: float | None = None,
+    *,
+    k_m_per_d: float = BORDEN_K_M_PER_D,
+    sy: float = BORDEN_SY,
+    safety: float = SPINUP_SAFETY,
+) -> tuple[float, dict]:
+    """Educated TR spin-up duration (days) to approach steady state under constant climate.
+
+    Unconfined Dupuit / Theis-style settling time for the default Surficial aquifer::
+
+        τ ≈ L² · Sy / T ,   T = K · b ,   L = √A
+
+    with ``K`` and ``Sy`` from Borden sand (GWF material 6; K converted m/s → m/d to match
+    ``units of time`` / days). Specified duration is ``safety × τ`` (default safety 1,
+    so duration equals τ), floored at ``MIN_SPINUP_DAYS``. Returns
+    ``(duration_days, detail)`` for logging.
+    """
+    if area_m2 is not None and float(area_m2) > 0.0:
+        length_m = math.sqrt(float(area_m2))
+        length_src = "sqrt(mesh area)"
+    else:
+        length_m = DEFAULT_SPINUP_LENGTH_M
+        length_src = "default length"
+    if thickness_m is not None and float(thickness_m) > 0.0:
+        b_m = float(thickness_m)
+        thick_src = "mean surficial thickness"
+    else:
+        b_m = DEFAULT_SPINUP_THICKNESS_M
+        thick_src = "default thickness"
+    t_m2_per_d = max(float(k_m_per_d), 1.0e-30) * b_m
+    tau = (length_m * length_m) * float(sy) / t_m2_per_d
+    duration = max(float(safety) * tau, MIN_SPINUP_DAYS)
+    detail = {
+        "length_m": length_m,
+        "length_source": length_src,
+        "thickness_m": b_m,
+        "thickness_source": thick_src,
+        "k_m_per_d": float(k_m_per_d),
+        "sy": float(sy),
+        "T_m2_per_d": t_m2_per_d,
+        "tau_days": tau,
+        "safety": float(safety),
+        "duration_days": duration,
+    }
+    return duration, detail
+
+
+def average_oc_times(duration_days: float | None = None) -> list[str]:
+    """OC save times for average-climate TR spin-up (fixed denser schedule).
+
+    ``duration_days`` is accepted for call-site compatibility but ignored; the
+    schedule always ends at ``AVERAGE_SPINUP_DAYS`` (10,000 d).
+    """
+    _ = duration_days
+    return list(AVERAGE_OC_TIMES)
+
+
 def write_constant_arcascii(
     path: Path,
     *,
@@ -491,11 +573,14 @@ def write_climate_forcing_instructions(
     net_asc_rel: str | None = None,
     a_mesh_m2: float | None = None,
     a_cln_m2: float | None = None,
+    spinup_days: float | None = None,
+    spinup_detail: dict | None = None,
 ) -> Path:
     """``ClimateForcing.instructions`` included from ``_build.mut``.
 
     ``average``: net P−PET to CLN (GSTR) then SWF RCH (area-reduced); no GWF EVT.
-    One long TR stress period (Abdul-style spin-up) so ATS can grow from a tiny Δt.
+    One TR stress period (``AVERAGE_SPINUP_DAYS`` = 10,000 d) with ATS caps
+    (``tmaxat`` = 60 d, ``tadjat`` = 1.1) and ``deltat``/``tminat`` = 1e-7/1e-7 d.
     ``transient``: monthly P → SWF RCH and PET → GWF EVT.
 
     ``outlet_rel`` must be ``.nchos.Outlet`` (downstream level-1 ends on the boundary), never a
@@ -505,6 +590,12 @@ def write_climate_forcing_instructions(
         raise ValueError(
             f"Critical-depth SWBC must use .nchos.Outlet, not a Stream level file: {outlet_rel}"
         )
+    if spinup_days is None:
+        spinup_days = AVERAGE_SPINUP_DAYS
+        spinup_detail = spinup_detail or {}
+    else:
+        spinup_days = max(float(spinup_days), MIN_SPINUP_DAYS)
+        spinup_detail = spinup_detail or {}
     lines = [
         "! Climate forcing from MUT Model Builder (retrieved Daymet / Open-Meteo)",
         f"! Mode: {mode}",
@@ -514,8 +605,20 @@ def write_climate_forcing_instructions(
             "! Average LTA: net P-PET -> CLN GSTR (if present) then SWF RCH (option 4); no GWF EVT"
         )
         lines.append(
-            f"! Transient spin-up ({AVERAGE_SPINUP_DAYS:g} d TR), same pattern as Abdul Prism Cell"
+            f"! Transient spin-up ({spinup_days:.6g} d TR): fixed KURT-style duration; "
+            f"tmaxat={AVERAGE_ATS_TMAXAT_DAYS:g} d, tadjat={AVERAGE_ATS_TADJAT}; "
+            f"deltat={AVERAGE_ATS_DELTAT_DAYS:.6e} d, tminat={AVERAGE_ATS_TMINAT_DAYS:.6e} d"
         )
+        if spinup_detail:
+            lines.append(
+                f"! SS estimate (reference only): L={spinup_detail.get('length_m', float('nan')):.6g} m "
+                f"({spinup_detail.get('length_source', '?')}), "
+                f"b={spinup_detail.get('thickness_m', float('nan')):.6g} m "
+                f"({spinup_detail.get('thickness_source', '?')}), "
+                f"K={spinup_detail.get('k_m_per_d', BORDEN_K_M_PER_D):.6g} m/d, "
+                f"Sy={spinup_detail.get('sy', BORDEN_SY):.6g}, "
+                f"tau={spinup_detail.get('tau_days', float('nan')):.6g} d"
+            )
     else:
         lines.append("! P -> SWF recharge (option 4); PET -> GWF EVT (NEVTOP=1, EXDP=2 m)")
     lines.append("! Rates in m/d; time unit days.")
@@ -540,13 +643,27 @@ def write_climate_forcing_instructions(
         if a_cln_m2 is not None:
             lines.append(f"! A_cln={a_cln_m2:.3f} m2 (channel width x stream length)")
         lines.append(f"! SWF_RCH={swf:.8f} m/d")
+        # Format duration without scientific notation so MUT's free-format read is happy;
+        # use enough digits for very large regional spin-ups.
+        dur_txt = f"{spinup_days:.1f}" if spinup_days < 1.0e12 else f"{spinup_days:.6e}"
+        deltat_txt = f"{AVERAGE_ATS_DELTAT_DAYS:.6e}"
+        tminat_txt = f"{AVERAGE_ATS_TMINAT_DAYS:.6e}"
+        tmaxat_txt = f"{AVERAGE_ATS_TMAXAT_DAYS:.1f}"
         lines += [
             "",
             "stress period",
             "    type",
             "    TR",
             "    duration",
-            f"    {AVERAGE_SPINUP_DAYS:.1f}",
+            f"    {dur_txt}",
+            "    deltat",
+            f"    {deltat_txt}",
+            "    tminat",
+            f"    {tminat_txt}",
+            "    tmaxat",
+            f"    {tmaxat_txt}",
+            "    tadjat",
+            f"    {AVERAGE_ATS_TADJAT:.1f}",
             "end stress period",
             "",
         ]
@@ -588,6 +705,8 @@ def write_climate_forcing_instructions(
             p = float(row["P_m_per_d"])
             pet = float(row["PET_m_per_d"])
             days = int(row["days"])
+            deltat_txt = f"{AVERAGE_ATS_DELTAT_DAYS:.6e}"
+            tminat_txt = f"{AVERAGE_ATS_TMINAT_DAYS:.6e}"
             lines += [
                 f"! ---- SP{i}: {row['year_month']} ----",
                 "stress period",
@@ -595,6 +714,10 @@ def write_climate_forcing_instructions(
                 "    TR",
                 "    duration",
                 f"    {days:.1f}",
+                "    deltat",
+                f"    {deltat_txt}",
+                "    tminat",
+                f"    {tminat_txt}",
                 "end stress period",
                 "",
             ]

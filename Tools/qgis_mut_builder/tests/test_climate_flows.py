@@ -32,7 +32,19 @@ if "osgeo" not in sys.modules:
     sys.modules["osgeo.gdal"] = osgeo.gdal
 
 from core.climate import (  # noqa: E402
+    AVERAGE_ATS_DELTAT_DAYS,
+    AVERAGE_ATS_TADJAT,
+    AVERAGE_ATS_TMAXAT_DAYS,
+    AVERAGE_ATS_TMINAT_DAYS,
+    AVERAGE_OC_TIMES,
+    AVERAGE_SPINUP_DAYS,
+    BORDEN_K_M_PER_D,
+    BORDEN_SY,
+    MIN_SPINUP_DAYS,
+    SPINUP_SAFETY,
     aggregate_monthly,
+    average_oc_times,
+    estimate_ss_spinup_days,
     hargreaves_pet_mm,
     lattice_points,
     long_term_average,
@@ -119,6 +131,30 @@ class MutForcing(unittest.TestCase):
         self.assertAlmostEqual(net, 0.0007)
         self.assertFalse(clamped)
 
+    def test_estimate_ss_spinup_days(self):
+        # L = 10 km, b = 20 m, K = 0.864 m/d, Sy = 0.34
+        # τ = L² Sy / (K b) = 1e8 * 0.34 / 17.28 ≈ 1.9676e6 d; safety=1 → duration = τ
+        duration, detail = estimate_ss_spinup_days(area_m2=1.0e8, thickness_m=20.0)
+        self.assertAlmostEqual(detail["length_m"], 10_000.0)
+        self.assertAlmostEqual(detail["k_m_per_d"], BORDEN_K_M_PER_D)
+        self.assertAlmostEqual(detail["sy"], BORDEN_SY)
+        self.assertAlmostEqual(SPINUP_SAFETY, 1.0)
+        tau = (10_000.0**2) * BORDEN_SY / (BORDEN_K_M_PER_D * 20.0)
+        self.assertAlmostEqual(detail["tau_days"], tau, places=3)
+        self.assertAlmostEqual(duration, tau, places=3)
+        self.assertAlmostEqual(duration, SPINUP_SAFETY * tau, places=3)
+        self.assertGreater(duration, MIN_SPINUP_DAYS)
+        # Tiny domain floors at MIN_SPINUP_DAYS
+        small, _ = estimate_ss_spinup_days(area_m2=100.0, thickness_m=50.0)
+        self.assertEqual(small, MIN_SPINUP_DAYS)
+
+    def test_average_oc_times_fixed(self):
+        times = average_oc_times(1.0e7)
+        self.assertEqual(times, list(AVERAGE_OC_TIMES))
+        self.assertEqual(times[0], "1e-4")
+        self.assertEqual(times[-1], "10000")
+        self.assertEqual(average_oc_times(), list(AVERAGE_OC_TIMES))
+
     def test_constant_arcascii(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = write_constant_arcascii(
@@ -158,7 +194,23 @@ class MutForcing(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertIn("stress period", text)
             self.assertIn("TR", text)
-            self.assertIn("3000.0", text)
+            self.assertAlmostEqual(AVERAGE_SPINUP_DAYS, 10000.0)
+            self.assertIn(f"{AVERAGE_SPINUP_DAYS:.1f}", text)
+            self.assertIn("tmaxat", text)
+            self.assertIn("tadjat", text)
+            self.assertAlmostEqual(AVERAGE_ATS_TADJAT, 1.1)
+            self.assertAlmostEqual(AVERAGE_ATS_TMAXAT_DAYS, 60.0)
+            self.assertRegex(
+                text,
+                rf"tmaxat\n\s+{AVERAGE_ATS_TMAXAT_DAYS:.1f}\n\s+tadjat\n\s+{AVERAGE_ATS_TADJAT:.1f}\n",
+            )
+            self.assertIn("deltat", text)
+            self.assertIn("tminat", text)
+            self.assertAlmostEqual(AVERAGE_ATS_DELTAT_DAYS, 1.0e-7)
+            self.assertAlmostEqual(AVERAGE_ATS_TMINAT_DAYS, 1.0e-7)
+            self.assertIn(f"{AVERAGE_ATS_DELTAT_DAYS:.6e}", text)
+            self.assertIn(f"{AVERAGE_ATS_TMINAT_DAYS:.6e}", text)
+            self.assertLessEqual(AVERAGE_ATS_TMINAT_DAYS, AVERAGE_ATS_DELTAT_DAYS)
             self.assertNotIn("\n    SS\n", text)
             self.assertIn("cln gstr", text)
             self.assertIn("Rain_CLN", text)
@@ -173,6 +225,9 @@ class MutForcing(unittest.TestCase):
             self.assertIn("R.nchos.Outlet", text)
             self.assertNotIn("Stream level", text)
             self.assertIn("Observed outlet Q", text)
+            self.assertIn("fixed KURT-style duration", text)
+            self.assertNotIn("L^2*Sy/T", text)
+            self.assertNotIn("10 x", text)
 
     def test_outlet_rel_rejects_stream_level(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -234,6 +289,9 @@ class MutForcing(unittest.TestCase):
             self.assertIn("29.0", text)
             self.assertIn("0.00100000", text)
             self.assertIn("0.00200000", text)
+            self.assertIn("deltat", text)
+            self.assertIn(f"{AVERAGE_ATS_DELTAT_DAYS:.6e}", text)
+            self.assertIn(f"{AVERAGE_ATS_TMINAT_DAYS:.6e}", text)
 
     def test_precipitation_rts(self):
         daily = [

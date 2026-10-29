@@ -17,6 +17,7 @@ DELINEATIONS = ("none", "regional_dem", "global_watersheds")
 STREAM_SOURCES = ("auto", "ohn", "nhdplus", "osm", "dem")
 STREAM_MODES = ("none", "cln", "embedded", "mapped")
 CLIMATE_MODES = ("none", "average", "transient")
+INITIAL_HEAD_MODES = ("hydro", "surface")
 LEGACY_KEYS = ("site_buffer_km",)
 LEGACY_OPTIONS = ("blend_width_m",)
 
@@ -152,7 +153,7 @@ class MeshSpec:
 
 @dataclass
 class ModelSpec:
-    """A starter MODFLOW-USG model folder under ``2_models/<slug>/`` with ``_build.mut``."""
+    """A starter MODFLOW-USG model folder under ``3_models/<slug>/`` with ``_build.mut`` and ``_post.mut``."""
 
     name: str
     mesh: str
@@ -161,12 +162,16 @@ class ModelSpec:
     include_stream_nchos: bool = True
     climate: str = "average"
     lake_level_obs: bool = True
+    flow_control_structures: bool = False
+    initial_heads: str = "hydro"
     status: str = "defined"
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
     def __post_init__(self) -> None:
         if self.climate not in CLIMATE_MODES:
             raise ValueError(f"Model climate must be one of {CLIMATE_MODES}")
+        if self.initial_heads not in INITIAL_HEAD_MODES:
+            raise ValueError(f"Model initial_heads must be one of {INITIAL_HEAD_MODES}")
 
     @property
     def slug(self) -> str:
@@ -291,7 +296,7 @@ class Project:
 
     @property
     def model_root(self) -> Path:
-        return self.output_path / "2_models"
+        return self.output_path / "3_models"
 
     def model_dir(self, model: ModelSpec) -> Path:
         return self.model_root / model.slug
@@ -344,7 +349,11 @@ class Project:
                 m["smoothing_iterations"] = SMOOTHING_MAX_CAP
             meshes.append(MeshSpec(**m))
         data["meshes"] = meshes
-        data["models"] = [ModelSpec(**m) for m in (data.get("models") or [])]
+        model_fields = set(ModelSpec.__dataclass_fields__)
+        data["models"] = [
+            ModelSpec(**{k: v for k, v in raw.items() if k in model_fields})
+            for raw in (data.get("models") or [])
+        ]
         data["data_files"] = [DataFile(**f) for f in (data.get("data_files") or [])]
         data["providers"] = list(data.get("providers") or [])
         known = set(cls.__dataclass_fields__)

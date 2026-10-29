@@ -1,4 +1,4 @@
-"""'Build MUT project...' dialog: write ``2_models/<name>/_build.mut`` from a built mesh and surfaces."""
+"""'Build MUT project...' dialog: write ``3_models/<name>/_build.mut`` and ``_post.mut`` from a built mesh and surfaces."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from qgis.PyQt.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -25,9 +24,12 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core.cln_export import cln_files, has_stream_geometry, stream_preview_candidates
+from ..core.flow_control import load_matched_dams
 from ..core.mut_build import nchos_paths
-from ..core.project import ModelSpec, Project, slugify
+from ..core.project import Project, slugify
+from ..core.settings_persist import merge_model_settings
 from .focus_dialog import FocusAreaDialog
+from .settings_ui import remember_name, select_combo_name
 from .task import BuildMutTask
 from .wizard import SETTINGS
 
@@ -40,11 +42,12 @@ class BuildMutDialog(QDialog):
         self.resize(640, 560)
         self.project: Project | None = None
         self.task: BuildMutTask | None = None
+        self._applying_model = False
 
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "Creates a starter MODFLOW-USG model folder under <tt>2_models/&lt;name&gt;/</tt> with "
-            "<tt>_build.mut</tt> and elevation list files sampled from the regional surfaces onto the mesh nodes. "
+            "Creates a starter MODFLOW-USG model folder under <tt>3_models/&lt;name&gt;/</tt> with "
+            "<tt>_build.mut</tt>, <tt>_post.mut</tt>, and elevation list files sampled from the regional surfaces onto the mesh nodes. "
             "Streams: <b>CLN</b> only if attached as a 1-D domain; <b>SWF</b> "
             "<tt>choose cells from gb nodes</tt> when streams were mapped onto the mesh or rebuilt with fixed stream nodes. "
             "Does not run <tt>mut.exe</tt>."
@@ -60,9 +63,11 @@ class BuildMutDialog(QDialog):
         self.mesh = QComboBox()
         self.mesh.currentTextChanged.connect(self.mesh_changed)
         form.addRow("Mesh", self.mesh)
-        self.model_name = QLineEdit()
-        self.model_name.setPlaceholderText("Model name, e.g. Regional")
-        self.model_name.textChanged.connect(lambda _t: self.update_buttons())
+        self.model_name = QComboBox()
+        self.model_name.setEditable(True)
+        self.model_name.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.model_name.lineEdit().setPlaceholderText("Model name, e.g. Regional")
+        self.model_name.currentTextChanged.connect(self.model_name_changed)
         form.addRow("Model name", self.model_name)
         self.include_swf = QCheckBox("Include SWF domain")
         self.include_swf.setChecked(True)
@@ -78,6 +83,16 @@ class BuildMutDialog(QDialog):
         self.climate.addItem("Transient monthly (P → SWF RCH, PET → GWF EVT)", "transient")
         self.climate.addItem("None (steady SS, no climate BCs)", "none")
         form.addRow("Climate forcing", self.climate)
+        self.initial_heads = QComboBox()
+        self.initial_heads.addItem("Hydro (drain-anchored WT + lake/stream SWF)", "hydro")
+        self.initial_heads.addItem("Surface (legacy: land surface + thin film)", "surface")
+        self.initial_heads.setToolTip(
+            "Hydro (default): GWF water table from stream/lake drains and climate-scaled "
+            "upland depth-to-water; SWF depths from lake spill, stream channel, or thin film. "
+            "Writes GWF_InitialHeads.csv / SWF_InitialHeads.csv. "
+            "Surface: gwf initial head equals surface elevation and SWF depth 1e-4 m."
+        )
+        form.addRow("Initial heads", self.initial_heads)
         layout.addLayout(form)
 
         lake_box = QGroupBox("Lake Levels")
@@ -85,12 +100,28 @@ class BuildMutDialog(QDialog):
         self.lake_level_obs = QCheckBox("Observation Points")
         self.lake_level_obs.setChecked(True)
         self.lake_level_obs.setToolTip(
-            "SWF observation point at the deepest bathymetry cell of each corrected lake "
-            "(name = lake name). Writes SWF_LakeLevelObservationPoints.instructions."
+            "SWF observation points at the deepest bathymetry cell of up to 50 named corrected "
+            "lakes inside the model outer boundary, largest by area first "
+            "(unnamed lakes and lakes outside the boundary are skipped). Writes "
+            "SWF_LakeLevelObservationPoints.instructions."
         )
         lake_form.addRow("", self.lake_level_obs)
         layout.addWidget(lake_box)
+
+        fcs_box = QGroupBox("Flow control structures")
+        fcs_form = QFormLayout(fcs_box)
+        self.flow_control = QCheckBox("Apply to recognized dams")
+        self.flow_control.setChecked(False)
+        self.flow_control.setToolTip(
+            "SWF drain-return (MUT swf drain return / MODFLOW-USG DRT) at matched dams: "
+            "upstream deepest lake cell spills to a downstream stream node when head exceeds "
+            "the published target crest (else DEM lake level). Writes "
+            "SWF_FlowControlStructures.instructions. Requires SWF and ranked streams."
+        )
+        fcs_form.addRow("", self.flow_control)
+        layout.addWidget(fcs_box)
         self.include_swf.toggled.connect(self._sync_lake_obs)
+        self.include_swf.toggled.connect(self._sync_flow_control)
 
         self.summary = QLabel("Open a project file.")
         self.summary.setWordWrap(True)
@@ -112,21 +143,31 @@ class BuildMutDialog(QDialog):
         self.log.setReadOnly(True)
         layout.addWidget(self.progress)
         layout.addWidget(self.log, 1)
-        self.finished.connect(lambda _result: self.cleanup())
+        self.finished.connect(self._on_finished)
 
         start = FocusAreaDialog.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/build_project", "", type=str)
         if start and Path(start).is_file():
             self.yaml.setFilePath(str(start))
         self.update_buttons()
 
+    def _on_finished(self, _result: int = 0) -> None:
+        self.persist_settings()
+        self.cleanup()
+
     def append(self, text: str) -> None:
         self.log.appendPlainText(text)
+
+    def model_name_text(self) -> str:
+        return self.model_name.currentText().strip()
 
     def load_project(self, path: str) -> None:
         self.project = None
         self.mesh.blockSignals(True)
         self.mesh.clear()
         self.mesh.blockSignals(False)
+        self.model_name.blockSignals(True)
+        self.model_name.clear()
+        self.model_name.blockSignals(False)
         if not path or not Path(path).is_file():
             self.summary.setText("Open a project file.")
             self.update_buttons()
@@ -140,12 +181,32 @@ class BuildMutDialog(QDialog):
         QgsSettings().setValue(f"{SETTINGS}/build_project", path)
         self.project = project
         built = [m for m in project.meshes if m.status == "built" and (project.mesh_dir(m) / f"{m.slug}.grd").exists()]
+        mesh_names = [m.name for m in built]
         self.mesh.blockSignals(True)
-        self.mesh.addItems([m.name for m in built])
+        self.mesh.addItems(mesh_names)
         self.mesh.blockSignals(False)
-        if not self.model_name.text().strip():
-            self.model_name.setText(project.name)
-        self.mesh_changed(self.mesh.currentText())
+
+        model_names = [m.name for m in project.models]
+        self.model_name.blockSignals(True)
+        self.model_name.addItems(model_names)
+        self.model_name.blockSignals(False)
+
+        chosen_model = select_combo_name(self.model_name, model_names, "build_last_model")
+        if not chosen_model:
+            # Prefer last mesh, else first built mesh; seed model name from project.
+            chosen_mesh = select_combo_name(self.mesh, mesh_names, "build_last_mesh")
+            if not chosen_mesh and mesh_names:
+                self.mesh.blockSignals(True)
+                self.mesh.setCurrentIndex(0)
+                self.mesh.blockSignals(False)
+                chosen_mesh = mesh_names[0]
+            default_name = project.name_model(project.name).name if project.get_model(project.name) else project.name
+            self.model_name.blockSignals(True)
+            self.model_name.setEditText(default_name)
+            self.model_name.blockSignals(False)
+            self.refresh_summary_and_defaults(use_saved_model=False)
+        else:
+            self.apply_saved_model(chosen_model)
         self.update_buttons()
 
     def current_mesh(self):
@@ -153,11 +214,173 @@ class BuildMutDialog(QDialog):
             return None
         return self.project.get_mesh(self.mesh.currentText())
 
+    def model_name_changed(self, name: str) -> None:
+        if self._applying_model:
+            return
+        name = name.strip()
+        if name:
+            remember_name("build_last_model", name)
+        if self.project is None:
+            self.update_buttons()
+            return
+        saved = self.project.get_model(name) if name else None
+        if saved is not None:
+            self.apply_saved_model(name)
+        else:
+            self.refresh_summary_and_defaults(use_saved_model=False)
+        self.update_buttons()
+
     def mesh_changed(self, _name: str = "") -> None:
+        if self._applying_model:
+            return
+        mesh_name = self.mesh.currentText().strip()
+        if mesh_name:
+            remember_name("build_last_mesh", mesh_name)
+        # Selecting a mesh alone: restore saved model if the current model name matches one for this mesh,
+        # otherwise apply filesystem heuristics for a new model.
+        name = self.model_name_text()
+        saved = self.project.get_model(name) if self.project and name else None
+        if saved is not None and (not mesh_name or saved.mesh == mesh_name or self.project.get_mesh(saved.mesh) is None):
+            self.apply_saved_model(name)
+        else:
+            self.refresh_summary_and_defaults(use_saved_model=False)
+        self.update_buttons()
+
+    def apply_saved_model(self, name: str) -> None:
+        """Fill widgets from a saved ModelSpec; keep unavailable options disabled without flipping saved False."""
+        if self.project is None:
+            return
+        model = self.project.get_model(name)
+        if model is None:
+            return
+        self._applying_model = True
+        try:
+            remember_name("build_last_model", model.name)
+            # Mesh combo
+            idx = self.mesh.findText(model.mesh)
+            if idx >= 0:
+                self.mesh.setCurrentIndex(idx)
+                remember_name("build_last_mesh", model.mesh)
+            # Model name combo / edit
+            if self.model_name.findText(model.name) < 0:
+                self.model_name.addItem(model.name)
+            self.model_name.setEditText(model.name)
+
+            self.include_swf.setChecked(model.include_swf)
+            idx = self.climate.findData(model.climate)
+            if idx >= 0:
+                self.climate.setCurrentIndex(idx)
+            idx = self.initial_heads.findData(model.initial_heads)
+            if idx >= 0:
+                self.initial_heads.setCurrentIndex(idx)
+
+            self._update_capability_flags()
+            # Restore saved flags after enabling/disabling (disabled widgets force False).
+            if self.include_cln.isEnabled():
+                self.include_cln.setChecked(model.include_cln)
+            else:
+                self.include_cln.setChecked(False)
+            if self.include_nchos.isEnabled():
+                self.include_nchos.setChecked(model.include_stream_nchos)
+            else:
+                self.include_nchos.setChecked(False)
+            if self.lake_level_obs.isEnabled():
+                self.lake_level_obs.setChecked(model.lake_level_obs)
+            else:
+                self.lake_level_obs.setChecked(False)
+            if self.flow_control.isEnabled():
+                self.flow_control.setChecked(model.flow_control_structures)
+            else:
+                self.flow_control.setChecked(False)
+            self._write_summary()
+        finally:
+            self._applying_model = False
+
+    def refresh_summary_and_defaults(self, *, use_saved_model: bool) -> None:
+        """Update summary and, for new models, apply filesystem heuristics for checkboxes."""
+        if use_saved_model:
+            name = self.model_name_text()
+            if name and self.project and self.project.get_model(name):
+                self.apply_saved_model(name)
+                return
+        self._update_capability_flags(apply_heuristics=True)
+        self._write_summary()
+
+    def _have_lakes(self) -> bool:
+        if self.project is None:
+            return False
+        return (self.project.surfaces_dir / "lakes.geojson").exists() and (
+            self.project.surfaces_dir / "lake_depth.tif"
+        ).exists()
+
+    def _have_dams(self) -> bool:
+        if self.project is None:
+            return False
+        sources = self.project.surfaces_dir / "sources.json"
+        if not sources.is_file():
+            return False
+        try:
+            return bool(load_matched_dams(sources))
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+
+    def _update_capability_flags(self, *, apply_heuristics: bool = False) -> None:
+        """Enable/disable options from mesh/files; optionally set heuristic defaults for a new model."""
+        spec = self.current_mesh()
+        if self.project is None or spec is None:
+            return
+        nchos = nchos_paths(self.project, spec)
+        cln = cln_files(self.project, spec)
+        can_export_cln = has_stream_geometry(self.project, spec)
+        swf_streams = spec.stream_mode in ("embedded", "mapped")
+        climate = self.project.output_path / "1_data" / "climate" / "climate.json"
+
+        self.include_cln.setEnabled(bool(cln) or spec.stream_mode == "cln" or (can_export_cln and not swf_streams))
+        self.include_nchos.setEnabled(bool(nchos))
+        have_lakes = self._have_lakes()
+        self.lake_level_obs.setEnabled(self.include_swf.isChecked() and have_lakes)
+        self.flow_control.setEnabled(self.include_swf.isChecked() and self._have_dams())
+
+        if not apply_heuristics:
+            if not self.include_cln.isEnabled():
+                self.include_cln.setChecked(False)
+            if not self.include_nchos.isEnabled():
+                self.include_nchos.setChecked(False)
+            if not self.lake_level_obs.isEnabled():
+                self.lake_level_obs.setChecked(False)
+            if not self.flow_control.isEnabled():
+                self.flow_control.setChecked(False)
+            return
+
+        if not self.include_cln.isEnabled():
+            self.include_cln.setChecked(False)
+        elif swf_streams:
+            self.include_cln.setChecked(False)
+        elif cln or spec.stream_mode == "cln" or can_export_cln:
+            self.include_cln.setChecked(True)
+        if not self.include_nchos.isEnabled():
+            self.include_nchos.setChecked(False)
+        elif nchos:
+            self.include_nchos.setChecked(True)
+        if climate.exists():
+            idx = self.climate.findData("average")
+            if idx >= 0:
+                self.climate.setCurrentIndex(idx)
+        else:
+            idx = self.climate.findData("none")
+            if idx >= 0:
+                self.climate.setCurrentIndex(idx)
+        if self.lake_level_obs.isEnabled():
+            self.lake_level_obs.setChecked(True)
+        else:
+            self.lake_level_obs.setChecked(False)
+        if not self.flow_control.isEnabled():
+            self.flow_control.setChecked(False)
+
+    def _write_summary(self) -> None:
         spec = self.current_mesh()
         if self.project is None or spec is None:
             self.summary.setText("Choose a built mesh." if self.project else "Open a project file.")
-            self.update_buttons()
             return
         ground = self.project.surfaces_dir / "ground_top.tif"
         bedrock = self.project.surfaces_dir / "bedrock_bottom.tif"
@@ -200,71 +423,87 @@ class BuildMutDialog(QDialog):
         climate_label = "yes" if climate.exists() else "<b>missing</b> (run regional model)"
         flows_label = "yes" if flows.exists() else "none"
         bits.append(f"Climate data: {climate_label}; outlet flows: {flows_label}")
-        lakes_gj = self.project.surfaces_dir / "lakes.geojson"
-        lake_depth = self.project.surfaces_dir / "lake_depth.tif"
-        if lakes_gj.exists() and lake_depth.exists():
+        if self._have_lakes():
             bits.append("Lake bathymetry: yes (observation points available)")
         else:
             bits.append("Lake bathymetry: <b>missing</b> (no lakes.geojson / lake_depth.tif)")
         self.summary.setText("<br>".join(bits))
-        # CLN optional when leftover XYZ exist; default off for SWF-mapped/embedded meshes.
-        self.include_cln.setEnabled(bool(cln) or spec.stream_mode == "cln" or (can_export_cln and not swf_streams))
-        self.include_nchos.setEnabled(bool(nchos))
-        if not self.include_cln.isEnabled():
-            self.include_cln.setChecked(False)
-        elif swf_streams:
-            self.include_cln.setChecked(False)
-        elif cln or spec.stream_mode == "cln" or can_export_cln:
-            self.include_cln.setChecked(True)
-        if not self.include_nchos.isEnabled():
-            self.include_nchos.setChecked(False)
-        elif nchos:
-            self.include_nchos.setChecked(True)
-        if climate.exists():
-            idx = self.climate.findData("average")
-            if idx >= 0:
-                self.climate.setCurrentIndex(idx)
-        else:
-            idx = self.climate.findData("none")
-            if idx >= 0:
-                self.climate.setCurrentIndex(idx)
-        have_lakes = lakes_gj.exists() and lake_depth.exists()
-        self.lake_level_obs.setChecked(have_lakes and self.include_swf.isChecked())
-        self._sync_lake_obs()
-        self.update_buttons()
 
     def _sync_lake_obs(self, _checked: bool = False) -> None:
-        have_lakes = False
-        if self.project is not None:
-            have_lakes = (self.project.surfaces_dir / "lakes.geojson").exists() and (
-                self.project.surfaces_dir / "lake_depth.tif"
-            ).exists()
-        enabled = self.include_swf.isChecked() and have_lakes
+        if self._applying_model:
+            return
+        enabled = self.include_swf.isChecked() and self._have_lakes()
         was_enabled = self.lake_level_obs.isEnabled()
         self.lake_level_obs.setEnabled(enabled)
         if not enabled:
             self.lake_level_obs.setChecked(False)
         elif not was_enabled:
-            self.lake_level_obs.setChecked(True)
+            # Newly enabled for a new model: default on. Saved models use apply_saved_model.
+            name = self.model_name_text()
+            saved = self.project.get_model(name) if self.project and name else None
+            if saved is None:
+                self.lake_level_obs.setChecked(True)
+            else:
+                self.lake_level_obs.setChecked(saved.lake_level_obs)
+
+    def _sync_flow_control(self, _checked: bool = False) -> None:
+        if self._applying_model:
+            return
+        enabled = self.include_swf.isChecked() and self._have_dams()
+        self.flow_control.setEnabled(enabled)
+        if not enabled:
+            self.flow_control.setChecked(False)
+
+    def persist_settings(self) -> None:
+        """Write current Build MUT controls into project.yaml for the typed model name."""
+        if self.project is None:
+            return
+        name = self.model_name_text()
+        spec = self.current_mesh()
+        if not name or spec is None:
+            return
+        existing = self.project.get_model(name)
+        # Only persist when the model already exists, or leave a defined stub for a new named model
+        # that the user configured (so reopen restores checkboxes before the first build).
+        try:
+            model = merge_model_settings(
+                existing,
+                name=name,
+                mesh=spec.name,
+                include_swf=self.include_swf.isChecked(),
+                include_cln=self.include_cln.isChecked(),
+                include_stream_nchos=self.include_nchos.isChecked(),
+                climate=self.climate.currentData() or "average",
+                lake_level_obs=self.lake_level_obs.isChecked(),
+                flow_control_structures=self.flow_control.isChecked(),
+                initial_heads=self.initial_heads.currentData() or "hydro",
+                status=existing.status if existing else "defined",
+            )
+            self.project.set_model(model)
+            self.project.save()
+            remember_name("build_last_model", model.name)
+            remember_name("build_last_mesh", spec.name)
+        except (OSError, ValueError, TypeError):
+            pass
 
     def update_buttons(self) -> None:
         busy = self.task is not None
         ready = (
             self.project is not None
             and self.current_mesh() is not None
-            and bool(self.model_name.text().strip())
+            and bool(self.model_name_text())
             and (self.project.surfaces_dir / "ground_top.tif").exists()
         )
         self.build_button.setEnabled(ready and not busy)
         self.cancel_button.setEnabled(busy)
-        model = self.project.get_model(self.model_name.text().strip()) if self.project and self.model_name.text().strip() else None
+        model = self.project.get_model(self.model_name_text()) if self.project and self.model_name_text() else None
         self.folder_button.setEnabled(model is not None and self.project.model_dir(model).exists())
 
     def build(self) -> None:
         if self.project is None or self.task is not None:
             return
         spec = self.current_mesh()
-        name = self.model_name.text().strip()
+        name = self.model_name_text()
         if spec is None or not name:
             return
         existing = self.project.get_model(name)
@@ -272,7 +511,8 @@ class BuildMutDialog(QDialog):
             answer = QMessageBox.question(self, "Build MUT project", f"'{existing.name}' already exists. Replace it?")
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        model = ModelSpec(
+        model = merge_model_settings(
+            existing,
             name=name,
             mesh=spec.name,
             include_swf=self.include_swf.isChecked(),
@@ -280,7 +520,12 @@ class BuildMutDialog(QDialog):
             include_stream_nchos=self.include_nchos.isChecked(),
             climate=self.climate.currentData() or "average",
             lake_level_obs=self.lake_level_obs.isChecked(),
+            flow_control_structures=self.flow_control.isChecked(),
+            initial_heads=self.initial_heads.currentData() or "hydro",
+            status=existing.status if existing else "defined",
         )
+        remember_name("build_last_model", name)
+        remember_name("build_last_mesh", spec.name)
         self.task = BuildMutTask(self.project, spec, model)
         self.task.message.connect(self.append)
         self.task.progressChanged.connect(lambda pct: self.progress.setValue(int(pct)))
@@ -302,7 +547,18 @@ class BuildMutDialog(QDialog):
         if mut is not None:
             self.append(f"Wrote {mut}")
             self.append(mut.read_text(encoding="utf-8")[:2000])
-        self.mesh_changed()
+        post = task.result.outputs.get("post")
+        if post is not None:
+            self.append(f"Wrote {post}")
+        name = self.model_name_text()
+        if name and self.model_name.findText(name) < 0:
+            self.model_name.blockSignals(True)
+            self.model_name.addItem(name)
+            self.model_name.blockSignals(False)
+        if name and self.project.get_model(name):
+            self.apply_saved_model(name)
+        else:
+            self._write_summary()
         self.update_buttons()
 
     def cancel(self) -> None:
@@ -310,10 +566,9 @@ class BuildMutDialog(QDialog):
             self.task.cancel()
 
     def open_folder(self) -> None:
-        name = self.model_name.text().strip()
+        name = self.model_name_text()
         model = self.project.get_model(name) if self.project and name else None
         if model is None and self.project and name:
-            # open the target folder even before a successful build
             folder = self.project.model_root / slugify(name, "model")
         elif model is not None:
             folder = self.project.model_dir(model)

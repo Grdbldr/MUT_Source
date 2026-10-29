@@ -127,6 +127,13 @@ module MUSG_Core
         real(dp), allocatable :: DrainElevation(:)  ! DRN assigned Drain Elevation value
         real(dp), allocatable :: DrainConductance(:)  ! DRN assigned Drain Conductance value
 
+        ! DRT (drain return): sink cell + recipient local cell index
+        integer(i4) :: nDRTCells=0
+        real(dp), allocatable :: DrainReturnElevation(:)
+        real(dp), allocatable :: DrainReturnConductance(:)
+        integer(i4), allocatable :: DrainReturnRecipient(:)  ! local cell index in this domain
+        real(dp), allocatable :: DrainReturnFraction(:)      ! RFPROP in [0,1]
+
         integer(i4) :: nWELCells=0        
         real(dp), allocatable :: PumpingRate(:)  ! WEL assigned Pumping Rate value
 
@@ -244,7 +251,7 @@ module MUSG_Core
         
         ! By default, RICHARDS equation for variably-saturated flow is used
         logical :: SaturatedFlow=.false.
-        ! Opt-in: HGS Manning SWF velocity (VEL OPTIONS ORIGINAL_SWF_VELOCITY)
+        ! Opt-in: legacy Manning SWF velocity (VEL OPTIONS ORIGINAL_SWF_VELOCITY)
         logical :: OriginalSWFVelocity=.false.
         
         logical :: TagFiles
@@ -526,7 +533,8 @@ module MUSG_Core
         integer(i4) :: iETS
 
         ! DRT file (Drain Return)
-        integer(i4) :: iDRT
+        character(128) :: FNameDRT
+        integer(i4) :: iDRT = 0
 
         ! QRT file
         integer(i4) :: iQRT

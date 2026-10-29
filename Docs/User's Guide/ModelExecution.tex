@@ -26,6 +26,56 @@ listing file, in this case called {\tt modflow.lst}, that consists of the input 
 the solver and nonlinear outputs at user-requested detail; head
 and drawdown solutions, if requested; mass-balance information; and time-step information for the simulation.  It also produces binary files of head, drawdown, saturation and cell-by-cell flows for each model domain.
 
+\subsection{Mid-run control with \texttt{Run.Control}}
+\index{Run.Control}
+\index{usgs_1!Run.Control}
+While \texttt{usgs\_1} is running you can single-step and force an extra dump of head,
+budget and velocity output---as if that time were one of the specified
+output times in the OC file---by editing a plain-text file named \texttt{Run.Control}
+in the model directory (the same folder as \texttt{\_build.mut}).
+If the file is missing, \texttt{usgs\_1} creates a template on the first poll
+(first line \texttt{run}, so there is no pause).
+
+The first non-comment line selects the mode:
+\begin{itemize}
+  \item \texttt{run} --- ignore the rest of the file; simulation proceeds with no dialog.
+  \item \texttt{tweak run} --- pause with a Windows dialog before the next timestep.
+        Edit \texttt{Run.Control} while paused, then click OK (Proceed).
+        The file is re-read, exactly one timestep runs, then the dialog returns
+        if the first line is still \texttt{tweak run}.
+\end{itemize}
+Comments begin with \texttt{!}.  Lines are case-insensitive.
+The phase-1 command (honored after Proceed when the first line is \texttt{tweak run}) is:
+\begin{verbatim}
+    write output files
+\end{verbatim}
+Example to single-step and dump each completed timestep:
+\begin{verbatim}
+    tweak run
+    write output files
+\end{verbatim}
+Change the first line back to \texttt{run} (and click OK on the dialog if it is showing)
+to resume normal continuous execution.
+Scheduled OC output times are unchanged (\texttt{ITIMOT} is not advanced by a tweak dump).
+A \texttt{write output files} dump is written into the same binary head/budget/velocity
+files as the OC times; after the run, \texttt{mut \_post} builds Tecplot zones from
+the times present in those binaries (not only the OC \texttt{NPTIMES} list), so
+Run.Control dumps appear as additional solution times.
+If a shorter re-run leaves a stale tail in an untruncated binary, post uses the first
+contiguous increasing \texttt{TOTIM} sequence from the start of the file.
+
+\subsection{Live run efficiency with \texttt{progress.dat}}
+\index{progress.dat}
+\index{usgs_1!progress.dat}
+While \texttt{usgs\_1} is running it always writes a \tecplot\ ASCII file
+\texttt{progress.dat} in the model directory.  Each accepted timestep appends one
+row of simulation time (\texttt{TOTIM}) versus CPU time in seconds since the run
+started; the file is flushed after every write so you can load or reload it in
+\tecplot\ while the simulation continues.  Plot simulation time against CPU time:
+the slope is run efficiency (simulation time gained per CPU second).
+If \texttt{progress.dat} already exists, a re-run appends a new zone (with a
+date/time stamp) so successive runs can be compared in one load.
+
 To post-process the output produced by \mfus\ for the \texttt{1\_VSF\_Column} example, we would  run \mut\ using the input file \texttt{\_post.mut} by typing:
 \begin{verbatim}
     mut _post

@@ -5,7 +5,7 @@ module MUSG_BoundaryConditions
     use KindParameters
     use GeneralRoutines, only: MAX_INST, MAX_STR, ErrFNum, ErrMsg, Msg, FileReadSTR
     use GeneralRoutines, only: FMT_R4, FMT_R8, TmpSTR, UnitsOfLength, FileCreateSTR, MUTVersion
-    use GeneralRoutines, only: bcheck, chosen, set, ConstantHead, Recharge, Drain, Well, CriticalDepth, Evapotranspiration, ialloc, UnitsOfTime
+    use GeneralRoutines, only: bcheck, chosen, set, ConstantHead, Recharge, Drain, DrainReturn, Well, CriticalDepth, Evapotranspiration, ialloc, UnitsOfTime
     use ErrorHandling, only: ERR_LOGIC, HandleError
     use ArrayUtilities, only: AllocChk
     use GeneralRoutines, only: OpenAscii, FreeUnit, GetUnit
@@ -16,11 +16,12 @@ module MUSG_BoundaryConditions
     implicit none
     private
     
-    public :: AssignCHDtoDomain, AssignTransientCHDtoSWF, AssignDRNtoDomain, AssignRCHtoDomain
+    public :: AssignCHDtoDomain, AssignTransientCHDtoSWF, AssignDRNtoDomain, AssignDRTtoDomain, AssignRCHtoDomain
     public :: AssignTransientRCHtoDomain, AssignWELtoDomain, AssignEVTtoDomain
     public :: AssignCriticalDepthtoDomain, AssignCriticalDepthtoCellsSide1
     public :: SetPendingCHDZoneName, SetPendingSWBCZoneName
     public :: SetPendingGSTRInstanceName, AssignGSTRtoDomain, WriteGSTRFile
+    public :: WriteDRTFile
     
     ! Boundary condition command strings (these would be moved from Modflow_USG.f90)
     ! For now, keeping them in the main module but documenting here
@@ -304,6 +305,149 @@ module MUSG_BoundaryConditions
             write(Modflow.iDRN,'(a,a)') '# MODFLOW-USG DRN file written by Modflow-User-Tools version ',trim(MUTVersion)
         end if
     end subroutine AssignDRNtoDomain
+
+    !----------------------------------------------------------------------
+    subroutine AssignDRTtoDomain(FNumMUT,modflow,domain)
+        ! Assign Drain-Return (DRT) BC: chosen cells are sinks; nearest cell to xyz is recipient
+        implicit none
+        integer(i4) :: FNumMUT
+        type(ModflowProject) :: modflow
+        type(ModflowDomain) :: domain
+
+        integer(i4) :: i, iRet, nAssigned
+        real(dp) :: elev, cond, rfprop, x1, y1, z1, dist_min, f1
+
+        read(FNumMUT,*) elev
+        read(FNumMUT,*) cond
+        read(FNumMUT,*) x1, y1, z1
+        read(FNumMUT,*) rfprop
+
+        if(rfprop < 0.0d0 .or. rfprop > 1.0d0) then
+            call ErrMsg('swf drain return: RFPROP must be between 0 and 1')
+        end if
+        if(domain%nCells < 1) then
+            call ErrMsg('swf drain return: domain has no cells')
+        end if
+
+        dist_min = 1.0d20
+        iRet = 0
+        do i=1,domain%nCells
+            f1 = sqrt((x1-domain%cell(i)%x)**2 + (y1-domain%cell(i)%y)**2 + (z1-domain%cell(i)%z)**2)
+            if(f1 < dist_min) then
+                iRet = i
+                dist_min = f1
+            end if
+        end do
+        if(iRet < 1) call ErrMsg('swf drain return: could not find recipient cell')
+
+        write(TmpSTR,'(a,'//FMT_R8//',a)') 'Assigning '//trim(domain%name)//' drain-return elevation: ',elev,'     '//TRIM(UnitsOfLength)
+        call Msg(trim(TmpSTR))
+        write(TmpSTR,'(a,'//FMT_R8//',a)') '  conductance: ',cond,'     '//TRIM(UnitsOfLength)//'     '//TRIM(UnitsOfTime)//'^(-1)'
+        call Msg(trim(TmpSTR))
+        write(TmpSTR,'(a,i8,a,3('//FMT_R8//'))') '  recipient cell ',iRet,' at ',domain%cell(iRet)%x,domain%cell(iRet)%y,domain%cell(iRet)%z
+        call Msg(trim(TmpSTR))
+        write(TmpSTR,'(a,'//FMT_R8//')') '  return fraction: ',rfprop
+        call Msg(trim(TmpSTR))
+
+        if(.not. allocated(domain%DrainReturnConductance)) then
+            allocate(domain%DrainReturnConductance(domain%nCells), &
+                     domain%DrainReturnElevation(domain%nCells), &
+                     domain%DrainReturnRecipient(domain%nCells), &
+                     domain%DrainReturnFraction(domain%nCells), stat=ialloc)
+            call AllocChk(ialloc,'Cell drain-return arrays')
+            domain%DrainReturnElevation(:) = -999.d0
+            domain%DrainReturnConductance(:) = -999.d0
+            domain%DrainReturnRecipient(:) = 0
+            domain%DrainReturnFraction(:) = 0.0d0
+        end if
+
+        nAssigned = 0
+        call Msg('        Cell      DrainReturnElev             Conductance      Recipient')
+        do i=1,domain%nCells
+            if(bcheck(domain%cell(i)%is,chosen)) then
+                call set(domain%cell(i)%is,DrainReturn)
+                domain%nDRTCells = domain%nDRTCells + 1
+                domain%DrainReturnElevation(i) = elev
+                domain%DrainReturnConductance(i) = cond
+                domain%DrainReturnRecipient(i) = iRet
+                domain%DrainReturnFraction(i) = rfprop
+                nAssigned = nAssigned + 1
+                write(TmpSTR,'(i8,2x,'//FMT_R8//',a,'//FMT_R8//',a,i8)') &
+                    i, elev, '     '//TRIM(UnitsOfLength), cond, &
+                    '     '//TRIM(UnitsOfLength)//'     '//TRIM(UnitsOfTime)//'^(-1)', iRet
+                call Msg(trim(TmpSTR))
+            end if
+        end do
+        if(nAssigned < 1) call ErrMsg('swf drain return: no chosen cells for drain sink')
+
+        if(modflow%iDRT == 0) then
+            Modflow%FNameDRT = trim(Modflow%Prefix)//'.drt'
+            call OpenAscii(Modflow%iDRT, Modflow%FNameDRT)
+            call Msg('  ')
+            call Msg(FileCreateSTR//'Modflow project file: '//trim(Modflow%FNameDRT))
+            write(Modflow%iNAM,'(a,i4,a)') 'DRT  ',Modflow%iDRT,' '//trim(Modflow%FNameDRT)
+            write(Modflow%iDRT,'(a,a)') '# MODFLOW-USG DRT file written by Modflow-User-Tools version ',trim(MUTVersion)
+        end if
+    end subroutine AssignDRTtoDomain
+
+    !----------------------------------------------------------------------
+    subroutine WriteDRTFile(Modflow)
+        ! Write unstructured DRT file with RETURNFLOW (global ND / NR)
+        implicit none
+        type(ModflowProject) :: Modflow
+        integer(i4) :: i, nTot, offGWF, offCLN, ndGlob, nrGlob, iRet
+
+        nTot = Modflow%GWF%nDRTCells + Modflow%CLN%nDRTCells + Modflow%SWF%nDRTCells
+        if(nTot < 1 .or. Modflow%iDRT == 0) return
+
+        ! Item 1: MXADRT IDRTCB NPDRT MXL RETURNFLOW
+        write(Modflow%iDRT,*) nTot, 0, 0, 0, 'RETURNFLOW'
+        ! Stress period 1: ITMP = number of drains
+        write(Modflow%iDRT,*) nTot
+
+        offGWF = 0
+        offCLN = Modflow%GWF%nCells
+        ! SWF global offset applied below
+
+        if(allocated(Modflow%GWF%DrainReturnConductance)) then
+            do i=1,Modflow%GWF%nCells
+                if(bcheck(Modflow%GWF%Cell(i)%is,DrainReturn)) then
+                    iRet = Modflow%GWF%DrainReturnRecipient(i)
+                    ndGlob = offGWF + i
+                    nrGlob = offGWF + iRet
+                    write(Modflow%iDRT,'(i8,2x,2('//FMT_R8//'),i8,2x,'//FMT_R8//')') &
+                        ndGlob, Modflow%GWF%DrainReturnElevation(i), Modflow%GWF%DrainReturnConductance(i), &
+                        nrGlob, Modflow%GWF%DrainReturnFraction(i)
+                end if
+            end do
+        end if
+
+        if(allocated(Modflow%CLN%DrainReturnConductance)) then
+            do i=1,Modflow%CLN%nCells
+                if(bcheck(Modflow%CLN%Cell(i)%is,DrainReturn)) then
+                    iRet = Modflow%CLN%DrainReturnRecipient(i)
+                    ndGlob = offCLN + i
+                    nrGlob = offCLN + iRet
+                    write(Modflow%iDRT,'(i8,2x,2('//FMT_R8//'),i8,2x,'//FMT_R8//')') &
+                        ndGlob, Modflow%CLN%DrainReturnElevation(i), Modflow%CLN%DrainReturnConductance(i), &
+                        nrGlob, Modflow%CLN%DrainReturnFraction(i)
+                end if
+            end do
+        end if
+
+        if(allocated(Modflow%SWF%DrainReturnConductance)) then
+            do i=1,Modflow%SWF%nCells
+                if(bcheck(Modflow%SWF%Cell(i)%is,DrainReturn)) then
+                    iRet = Modflow%SWF%DrainReturnRecipient(i)
+                    ndGlob = Modflow%GWF%nCells + Modflow%CLN%nCells + i
+                    nrGlob = Modflow%GWF%nCells + Modflow%CLN%nCells + iRet
+                    write(Modflow%iDRT,'(i8,2x,2('//FMT_R8//'),i8,2x,'//FMT_R8//')') &
+                        ndGlob, Modflow%SWF%DrainReturnElevation(i), Modflow%SWF%DrainReturnConductance(i), &
+                        nrGlob, Modflow%SWF%DrainReturnFraction(i)
+                end if
+            end do
+        end if
+    end subroutine WriteDRTFile
     
     !----------------------------------------------------------------------
     subroutine AssignRCHtoDomain(FNumMUT,modflow,domain) 

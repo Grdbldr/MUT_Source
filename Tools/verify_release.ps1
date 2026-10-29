@@ -70,13 +70,40 @@ function Get-MutVersion {
 }
 
 function Get-Python {
-    foreach ($name in @('python', 'py')) {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue
-        if ($cmd) {
-            return $cmd.Source
+    # Windows Store app-execution aliases (WindowsApps\python.exe) print
+    # "Python was not found" and exit 9009 — skip those stubs.
+    $candidates = [System.Collections.Generic.List[string]]::new()
+
+    # Prefer the py launcher's resolved interpreter when available.
+    $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
+    if ($pyLauncher) {
+        try {
+            $resolved = & py -3 -c "import sys; print(sys.executable)" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $resolved) {
+                $candidates.Add([string]$resolved.Trim())
+            }
+        }
+        catch { }
+    }
+
+    foreach ($name in @('python', 'python3')) {
+        $cmds = @(Get-Command $name -All -ErrorAction SilentlyContinue)
+        foreach ($cmd in $cmds) {
+            if ($cmd.Source -match '\\WindowsApps\\') { continue }
+            $candidates.Add($cmd.Source)
         }
     }
-    throw 'python not found on PATH'
+
+    foreach ($exe in ($candidates | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $exe)) { continue }
+        try {
+            $null = & $exe -c "import sys" 2>$null
+            if ($LASTEXITCODE -eq 0) { return $exe }
+        }
+        catch { }
+    }
+
+    throw 'python not found on PATH (disable Windows Store python aliases, or install Python 3)'
 }
 
 if (-not (Test-Path -LiteralPath $ReleaseDir)) {

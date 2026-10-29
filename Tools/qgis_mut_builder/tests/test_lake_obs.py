@@ -33,18 +33,40 @@ if "osgeo" not in sys.modules:
     sys.modules["osgeo.gdal"] = osgeo.gdal
 
 from core.geo import Grid  # noqa: E402
+import shapely  # noqa: E402
+
 from core.lake_obs import (  # noqa: E402
     INSTRUCTIONS_NAME,
+    MAX_LAKE_LEVEL_OBS,
     MAX_OBS,
     LakeObsPoint,
     deepest_cell,
     instructions_text,
+    is_named_lake,
+    point_in_boundary,
+    select_lake_obs_by_area,
     uniquify_names,
     write_swf_lake_level_obs_instructions,
 )
 
 
 class LakeObsHelpers(unittest.TestCase):
+    def test_is_named_lake(self):
+        self.assertTrue(is_named_lake("Conestogo Lake"))
+        self.assertTrue(is_named_lake("  Belwood Lake  "))
+        self.assertFalse(is_named_lake(""))
+        self.assertFalse(is_named_lake("   "))
+        self.assertFalse(is_named_lake(None))
+        self.assertFalse(is_named_lake("(unnamed)"))
+        self.assertFalse(is_named_lake("(Unnamed)"))
+
+    def test_point_in_boundary(self):
+        box = shapely.box(0.0, 0.0, 10.0, 10.0)
+        self.assertTrue(point_in_boundary(5.0, 5.0, box))
+        self.assertTrue(point_in_boundary(0.0, 0.0, box))  # on boundary
+        self.assertFalse(point_in_boundary(15.0, 5.0, box))
+        self.assertTrue(point_in_boundary(15.0, 5.0, None))
+
     def test_uniquify_names(self):
         self.assertEqual(
             uniquify_names(["A", "B", "A", "(unnamed)", "(unnamed)", ""]),
@@ -107,6 +129,25 @@ class LakeObsHelpers(unittest.TestCase):
 
     def test_max_obs_constant(self):
         self.assertEqual(MAX_OBS, 1000)
+        self.assertEqual(MAX_LAKE_LEVEL_OBS, 50)
+        self.assertLessEqual(MAX_LAKE_LEVEL_OBS, MAX_OBS)
+
+    def test_select_lake_obs_by_area(self):
+        points = [
+            LakeObsPoint("Small", 0, 0, 0, area_ha=1.0),
+            LakeObsPoint("Large", 1, 1, 1, area_ha=100.0),
+            LakeObsPoint("Medium", 2, 2, 2, area_ha=10.0),
+            LakeObsPoint("AlsoLarge", 3, 3, 3, area_ha=100.0),
+        ]
+        picked = select_lake_obs_by_area(points, limit=3)
+        self.assertEqual([p.name for p in picked], ["AlsoLarge", "Large", "Medium"])
+        self.assertEqual(len(select_lake_obs_by_area(points, limit=50)), 4)
+        self.assertEqual(select_lake_obs_by_area(points, limit=0), [])
+
+    def test_instructions_text_notes_cap(self):
+        text = instructions_text([LakeObsPoint("A", 1.0, 2.0, 3.0, area_ha=5.0)])
+        self.assertIn("largest by area", text)
+        self.assertIn(f"capped at {MAX_LAKE_LEVEL_OBS}", text)
 
 
 if __name__ == "__main__":

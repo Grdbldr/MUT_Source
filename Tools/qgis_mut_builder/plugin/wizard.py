@@ -845,7 +845,17 @@ class ModelBuilderWizard(QWizard):
     def build_project(self, include_data: bool = True, boundary: bool = True) -> Project:
         site = self.site_page
         out = self.project_page.output.filePath().strip()
-        extra = {"created": self.loaded.created, "focus_areas": list(self.loaded.focus_areas)} if self.loaded else {}
+        # Keep meshes/models/focus from a loaded project.yaml so re-Run does not wipe them.
+        extra = (
+            {
+                "created": self.loaded.created,
+                "focus_areas": list(self.loaded.focus_areas),
+                "meshes": list(self.loaded.meshes),
+                "models": list(self.loaded.models),
+            }
+            if self.loaded
+            else {}
+        )
         if boundary:
             extra.update(self.boundary_page.boundary_fields())
         return Project(

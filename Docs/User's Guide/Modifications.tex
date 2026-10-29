@@ -1,4 +1,10 @@
 \label{chapter:modifications}
+\label{changes:2025.038}
+Changes in version 2025.038:
+\begin{itemize}
+\item New instruction {\sf swf drain return}: assigns MODFLOW-USG DRT (drain return) with \texttt{RETURNFLOW} on chosen \swf\ cells.  Reads crest elevation, conductance, recipient $xyz$ (nearest \swf\ cell) and return fraction; writes \fpath{.drt} and NAM type \texttt{DRT}.  Used by the QGIS Model Builder {\sf Flow control structures} option for dams.
+\end{itemize}
+
 \label{changes:2025.037}
 Changes in version 2025.037:
 \begin{itemize}

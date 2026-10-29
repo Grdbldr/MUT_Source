@@ -14,6 +14,7 @@ from ..core.geo import GridTooLargeError
 from ..core.mesh import build_mesh, preview_streams
 from ..core.mut_build import build_mut_project
 from ..core.pipeline import run_pipeline
+from ..core.restart_heads import restart_from_run
 from ..core.stream_map import map_streams_to_mesh
 
 
@@ -257,6 +258,37 @@ class BuildMutTask(_CancelableTask):
             return True
         except InterruptedError:
             self.error = "Build MUT project canceled."
+        except Exception:  # noqa: BLE001 (reported to the user in the log)
+            self.error = traceback.format_exc()
+        return False
+
+    def finished(self, ok: bool) -> None:  # main thread
+        self.completed.emit(ok)
+
+
+class RestartHeadsTask(_CancelableTask):
+    message = pyqtSignal(str)
+    completed = pyqtSignal(bool)
+
+    def __init__(self, source, target) -> None:
+        super().__init__("MUT starting heads from another run")
+        self.source = source
+        self.target = target
+        self.result = None
+        self.error = ""
+
+    def run(self) -> bool:  # worker thread
+        try:
+            self.result = restart_from_run(
+                self.source,
+                self.target,
+                log=self.message.emit,
+                progress=self.setProgress,
+                is_canceled=self.stop_requested,
+            )
+            return True
+        except InterruptedError:
+            self.error = "Starting heads canceled."
         except Exception:  # noqa: BLE001 (reported to the user in the log)
             self.error = traceback.format_exc()
         return False

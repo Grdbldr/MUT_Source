@@ -1,5 +1,5 @@
 """Offline check that Build MUT assigns Borden sand / bedrock / Grass / Channel materials
-and emits Surficial + Bedrock log-proportional sublayering.
+and emits Surficial log-proportional + Bedrock uniform sublayering.
 
 Does not import ``mut_build`` (that pulls QGIS/shapely); asserts against the source text
 and a tiny inlined copy of the weight helper for numeric checks.
@@ -40,8 +40,17 @@ class DefaultMaterials(unittest.TestCase):
         self.assertIn("DEFAULT_SWF_MATERIAL = 4  # Grass", self.src)
         self.assertIn("DEFAULT_CLN_MATERIAL = 3  # Channel (rectangular 10 m × 1 m)", self.src)
         self.assertIn("BEDROCK_EXTENSION_M = 200.0", self.src)
-        self.assertIn("SURFICIAL_SUBLAYERS = 10", self.src)
-        self.assertIn("BEDROCK_SUBLAYERS = 5", self.src)
+        self.assertIn("SURFICIAL_SUBLAYERS = 5", self.src)
+        self.assertIn("BEDROCK_SUBLAYERS = 3", self.src)
+        self.assertIn("DEFAULT_SMS_SET = 3", self.src)
+        self.assertIn("AVERAGE_SPINUP_DAYS", self.src)
+
+    def test_writes_default_post_mut(self):
+        self.assertIn("def write_post_mut(", self.src)
+        self.assertIn("postprocess existing modflow model", self.src)
+        self.assertIn('post_path = model_dir / "_post.mut"', self.src)
+        self.assertIn('result.outputs["post"] = post_path', self.src)
+        self.assertIn('prefix: str = "modflow"', self.src)
 
     def test_assignments_use_constants(self):
         self.assertIn("chosen cells use gwf material number", self.src)
@@ -83,13 +92,16 @@ class DefaultMaterials(unittest.TestCase):
 
     def test_layering_keywords(self):
         self.assertIn("proportional sublayering", self.src)
+        self.assertIn("uniform sublayering", self.src)
         self.assertIn("elevation constant", self.src)
         self.assertIn("layer name", self.src)
         self.assertIn("Surficial", self.src)
         self.assertIn("Bedrock", self.src)
-        self.assertNotIn("uniform sublayering", self.src)
         self.assertIn("log_proportional_weights", self.src)
         self.assertIn("model_base_m", self.src)
+        # Surficial uses proportional weights; Bedrock uses uniform (no bed_w weights)
+        self.assertNotIn("bed_w", self.src)
+        self.assertIn('f"    {DEFAULT_SMS_SET}"', self.src)
 
     def test_log_weights_decade(self):
         w10 = _log_proportional_weights(10)
