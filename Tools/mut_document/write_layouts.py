@@ -1,4 +1,4 @@
-﻿"""Write per-domain Tecplot layouts (Mesh, Variables, Scatter, Results, Observations, VolumeBudget)."""
+"""Write per-domain Tecplot layouts (Mesh, Variables, Scatter, Results, Observations, VolumeBudget)."""
 
 from __future__ import annotations
 
@@ -327,17 +327,92 @@ def _fieldmap_flood() -> str:
 """
 
 
+def _zone_custom_label_format() -> str:
+    """Number format for zone floods: CustomLabel (CustomLabels_*.dat)."""
+    return """  Labels
+    {
+    NumFormat
+      {
+      Formatting = CustomLabel
+      TimeDateFormat = ''
+      }
+    }
+"""
+
+
+def _legend_zone_right() -> str:
+    """Zone-flood legend (Abdul GWF_zone_style.lay / _build.lay): right side, filled box."""
+    return """  Legend
+    {
+    Show = Yes
+    XYPos
+      {
+      X = 95
+      }
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    }
+"""
+
+
+def _read_custom_labels(labels_file: Path) -> str:
+    """Append a CUSTOMLABELS Tecplot file so Contour Labels → CustomLabel resolves names."""
+    return f"""$!ReadDataSet  '{_quote(_tecplot_path(labels_file))}'
+  InitialPlotType = Cartesian3D
+  IncludeText = No
+  IncludeGeom = No
+  ReadDataOption = Append
+  ResetStyle = No
+  AssignStrandIDs = Yes
+  VarLoadMode = ByName
+"""
+
+
 def _zone_flood(frame_name: str, var_num: int, n_zones: int, show_mesh: bool = True) -> str:
+    """Discrete zone flood matching Verification/6_Abdul_Prism_Cell/GWF_zone_style.lay.
+
+    Contour levels at midpoints (1.5, 2.5, …); CustomLabel legends; Viridis;
+    Bands → Override band colors → override 1 = White for unused high bands;
+    Contour level range 0 … n_zones+1 (ContinuousColor CMin/CMax).
+    """
     n_levels = max(n_zones, 1)
     levels = "\n".join(f"{i + 0.5:g}" for i in range(1, n_levels + 1))
     mesh = "Yes" if show_mesh else "No"
+    # White out bands at/above the last zone (3 zones → StartLevel=3 EndLevel=4).
+    override_start = n_levels
+    override_end = n_levels + 1
+    cmax = n_levels + 1
     return f"""$!PlotType = Cartesian3D
 $!FrameName = '{_escape(frame_name)}'
 $!ActiveFieldMaps = [1]
 {_threed_axis_block()}$!GlobalContour  1
   Var = {var_num}
+  ColorMapName = 'Sequential - Viridis'
   DefNumLevels = {n_levels}
-{_contour_labels_format("Zone")}{_legend_top_left()}$!ContourLevels New
+{_zone_custom_label_format()}{_legend_zone_right()}  ColorMapFilter
+    {{
+    ContinuousColor
+      {{
+      CMin = 0
+      CMax = {cmax}
+      }}
+    }}
+$!GlobalContour  1
+  ColorMapFilter
+    {{
+    ColorMapOverrideActive = Yes
+    ColorMapOverride 1
+      {{
+      Include = Yes
+      Color = White
+      StartLevel = {override_start}
+      EndLevel = {override_end}
+      }}
+    }}
+$!ContourLevels New
   ContourGroup = 1
   RawData
 {n_levels}
@@ -979,6 +1054,8 @@ class _LayoutBuilder:
         else:
             self.chunks.append(_create_frame(x, y, w, h))
             self.chunks.append(_read_3d(_dataset_paths(mesh), append=False, reset_style=False))
+        if labels_file is not None and labels_file.is_file():
+            self.chunks.append(_read_custom_labels(labels_file))
         var_num = _contour_var(mesh, *zone_needles) or 5
         self.chunks.append(_zone_flood(frame_name, var_num, n_zones))
         if self.frame_count_on_page > 0:
@@ -1052,6 +1129,8 @@ class _LayoutBuilder:
         elif _is_zone_name(frame_name) or (
             contour_needles and any(_is_zone_name(n) for n in contour_needles)
         ):
+            if custom_labels is not None and custom_labels.is_file():
+                self.chunks.append(_read_custom_labels(custom_labels))
             zone_var = var_num or _contour_var(files[0], *(contour_needles or ("Zone",))) or 4
             self.chunks.append(_zone_flood(frame_name, zone_var, n_zones, show_mesh=False))
         else:

@@ -1,8 +1,8 @@
 \section{Comparison results}
 This section reports the verification-model comparison for the current \mut\ release against the previous-version baseline. Each figure is one frame from \texttt{BatchComparisonPlots.lay}: solid lines are the current run, dashed lines are the baseline. Coincident lines mean the responses match.
 
-Current volume-budget \texttt{MUTVersion}: \texttt{2025.030 RELEASE}.
-Baseline volume-budget \texttt{MUTVersion}: \texttt{2025.012 RELEASE}.
+Current volume-budget \texttt{MUTVersion}: \texttt{2025.038 RELEASE}.
+Baseline volume-budget \texttt{MUTVersion}: \texttt{unknown}.
 
 exported 16/16 PNG file(s) via \fpath{C:\Program Files\Tecplot\Tecplot 360 EX 2018 R2\bin\tec360.EXE}.
 
@@ -29,28 +29,28 @@ Appendix~\ref{chapter:modifications}.
 \hline
 Model & Status & IN--OUT max $|$diff$|$ \\
 \hline
-1\_VSF\_Column & No change & 0 \\
-1\_VSF\_Column\_Brooks & No change & 0 \\
-2\_VSF\_Hillslope & No change & 0 \\
-3\_0\_SWF\_CHD & Responses differ & 0.00133 \\
-3\_1\_CLN\_for\_SWF & Responses differ & 0.00415 \\
-3\_SWF & No change & 0 \\
-4\_SWF\_RCH\_CRD & No change & 0 \\
-6\_Abdul\_MODHMS & No change & 0 \\
-6\_Abdul\_Prism\_Cell & No change & 0 \\
-6\_Abdul\_Prism\_Cell\_nc & No change & 0 \\
-7\_SuperSlab & No change & 0 \\
-8\_V\_catchment & No change & 0 \\
-8\_V\_catchment\_nc & No change & 0 \\
-9\_Smith\_Woolhiser & No change & 0 \\
-10\_Forsyth & No change & 0 \\
-11\_Theis & No change & 0 \\
+1\_VSF\_Column & Baseline budget missing & --- \\
+1\_VSF\_Column\_Brooks & Baseline budget missing & --- \\
+2\_VSF\_Hillslope & Baseline budget missing & --- \\
+3\_0\_SWF\_CHD & Baseline budget missing & --- \\
+3\_1\_CLN\_for\_SWF & Baseline budget missing & --- \\
+3\_SWF & Baseline budget missing & --- \\
+4\_SWF\_RCH\_CRD & Baseline budget missing & --- \\
+6\_Abdul\_MODHMS & Baseline budget missing & --- \\
+6\_Abdul\_Prism\_Cell & Baseline budget missing & --- \\
+6\_Abdul\_Prism\_Cell\_nc & Baseline budget missing & --- \\
+7\_SuperSlab & Baseline budget missing & --- \\
+8\_V\_catchment & Baseline budget missing & --- \\
+8\_V\_catchment\_nc & Baseline budget missing & --- \\
+9\_Smith\_Woolhiser & Baseline budget missing & --- \\
+10\_Forsyth & Baseline budget missing & --- \\
+11\_Theis & Baseline budget missing & --- \\
 \hline
 \end{tabular}
 \end{center}
 
 \section{1\_VSF\_Column}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -61,7 +61,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{1\_VSF\_Column\_Brooks}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -72,7 +72,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{2\_VSF\_Hillslope}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -83,7 +83,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{3\_0\_SWF\_CHD}
-Responses differ. IN-OUT series differ (max |diff| = 0.00133)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 Cause: version 2025.014 began writing both start and end heads on \swf\ CHD records (\mfus\ requires both). The 2025.012 baseline wrote only the assigned head. The outlet cell (node 202) now has start and end heads both equal to the assigned value $1.000001$ (the cell starting head already matches the CHD). Completing the two-head record changes \texttt{OUT\_SWF CONST HEAD} through the run (about $0.3873$ to $0.3857$~m$^3$/s at $t=163$~s). Sibling example \texttt{3\_SWF} uses a critical-depth outlet instead of CHD and is unchanged.
 
@@ -96,7 +96,7 @@ Cause: version 2025.014 began writing both start and end heads on \swf\ CHD reco
 \clearpage
 
 \section{3\_1\_CLN\_for\_SWF}
-Responses differ. IN-OUT series differ (max |diff| = 0.00415)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 Cause: the same 2025.014 CHD change, for \cln. The outlet record is now a start-to-end ramp from the cell starting head to the assigned CHD $1.000001$ (they differ only in the last decimal place). The 2025.012 file had a single assigned head, which \mfus\ applied as an instantaneous shock. That produced a first-step \texttt{IN\_CLN STORAGE} pulse of about $0.00415$ and a $1\%$ mass-balance discrepancy; the ramp removes the shock.
 
@@ -109,7 +109,7 @@ Cause: the same 2025.014 CHD change, for \cln. The outlet record is now a start-
 \clearpage
 
 \section{3\_SWF}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -120,7 +120,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{4\_SWF\_RCH\_CRD}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -131,7 +131,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{6\_Abdul\_MODHMS}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -142,7 +142,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{6\_Abdul\_Prism\_Cell}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -153,7 +153,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{6\_Abdul\_Prism\_Cell\_nc}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -164,7 +164,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{7\_Superslab}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -175,7 +175,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{8\_V\_catchment}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -186,7 +186,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{8\_V\_catchment\_nc}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -197,7 +197,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{9\_Smith\_Woolhiser}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -208,7 +208,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{10\_Forsyth (Observation point)}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -219,7 +219,7 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{10\_Forsyth (IN-OUT)}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \begin{figure}[htbp]
   \centering
@@ -230,6 +230,6 @@ No change. IN-OUT series agree (max |diff| = 0)
 \clearpage
 
 \section{11\_Theis}
-No change. IN-OUT series agree (max |diff| = 0)
+Baseline budget missing. no \_posto.modflow.VolumeBudget.tecplot.dat in baseline folder
 
 \texttt{BatchComparisonPlots.lay} does not currently plot this model.

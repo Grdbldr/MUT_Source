@@ -1,12 +1,14 @@
 # MUT — Current progress
 
-**Last updated:** 2026-10-29
+**Last updated:** 2026-10-30
 **Version in code:** 2025.038 (`GeneralRoutines.f90`)
 **Version in User's Guide:** 2025.038 (title page and `Modifications.tex`)
 **Active plan:** none
 
 ## Done recently
 
+- User's Guide instruction corner rule: `\ins` now ends a pending run-in `\paragraph` before drawing `BeginInstruction`, so the separator sits on its own line under headings such as GWF Domain (`gwf evt`, `gwf recharge`, `swf recharge`). No MUTVersion bump.
+- **mut_document GWF zone Tecplot style** (ref `Verification/6_Abdul_Prism_Cell/GWF_zone_style.lay`): `_zone_flood` now uses Contour midpoints, `CustomLabel` + append `CustomLabels_{domain}.dat`, Viridis, Bands override 1 = White for unused high levels, Contour level range 0…n+1, right-side filled legend. Wire-up was missing (`custom_labels` / `labels_file` unused). Rule: `.cursor/rules/tecplot-gwf-zone-style.mdc`. No MUTVersion bump.
 - **mut_post Tecplot times from binaries** (Run.Control dumps): `_post` had set `Modflow%ntime` / `TIMOT` from OC `NPTIMES` only, then read that many HDS/CBB/VEL records and labeled SZPLT zones with OC times. Extra `Run.Control` `write output files` dumps in the binaries were truncated and/or mislabeled (Abdul sandbox: first contiguous HDS segment had 12 dumps including ~15.38 and ~1792.85; OC list had 10; SZPLT showed 10 zones with OC labels). New `DiscoverBinaryOutputTimes` scans GWF (else SWF/CLN) HDS for actual `TOTIM`s before reading heads; stops at the first TOTIM decrease so a stale tail left by `STATUS=UNKNOWN` (longer prior run) is ignored; Tecplot `SOLUTIONTIME` follows that binary prefix. Docs: `ModelExecution.tex`. No MUTVersion bump.
 - **usgs_1 Run.Control tweak-run pause** (USG-Beta): first line `tweak run` pops a Windows Proceed (OK) dialog before the next timestep; after OK the file is re-read, exactly one timestep runs, then the dialog returns until the first line is `run`. Phase-1 `write output files` unchanged (`IRUN_DO_OUTPUT` / `IATSPR`, no `ITIMOT` advance). Logic in `runcontrol.f` (`MessageBox` via USER32); Change Log entry 22. MUT docs: `ModelExecution.tex`. Rebuild `usgs_1` from `MF2K5_USGs_1\USGs_1\USGs_1.sln` (Release|x64) and redeploy to use. No MUTVersion bump.
 - QGIS MUT Model Builder **0.8.28** starting heads from another run: menu action and headless `restart-heads` read a completed model's GSF cell centres and `*_FinalHeads.csv`, copy a domain when coordinates match within 1 mm, otherwise local 3D kriging (32 nearest cells, linear drift on the axes that neighbourhood spans). Writes `GWF`/`SWF`/`CLN_InitialHeads.csv` and a `! --- restart initial heads ---` block at the end of the target `_build.mut`. Does not run `mut.exe`. Tests: `test_restart_heads.py`. Docs: `QGIS_Usage.tex`. No MUTVersion bump.

@@ -73,7 +73,13 @@
 % Filenames, system commands typewriter texttt
 \newcommand{\bin}{\texttt{USERBIN}}
 
+\makeatletter
 \newcommand{\ins}[2]{%
+  % \paragraph is run-in, so a following box shares its line. Finish the
+  % heading first and put the corner rule on the next line.
+  \if@noskipsec
+    \leavevmode\par
+  \fi
   \includegraphics[width=0.3\textwidth]{BeginInstruction}%
   \squish
   \begin{quote}
@@ -84,6 +90,7 @@
   \includegraphics[width=0.3\textwidth]{EndInstruction}%
   \index{Input instructions ! #1}%
 }
+\makeatother
 
 \newcommand{\insp}[1]{\hspace*{.5in}{\sf #1} \\
                       \index{Input instructions ! #1} }

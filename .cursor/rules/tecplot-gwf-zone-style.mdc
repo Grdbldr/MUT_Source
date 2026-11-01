@@ -1,0 +1,19 @@
+---
+description: Tecplot style for GWF (and domain) zone floods
+globs: "**/mut_document/**/*.py"
+alwaysApply: false
+---
+
+# Tecplot zone flood style
+
+Canonical reference: `C:\Work\Examples-Release\Verification\6_Abdul_Prism_Cell\GWF_zone_style.lay` (GWF frame floods Contour Group 2 = **GWF Zone**).
+
+Whenever a layout shows discrete **flow zones** (GWF Zone, SWF Zone, CLN Zone — `{domain}_Mesh.lay`, `{domain}_Variables.lay` zone frame), match that style via `_zone_flood` in `Tools/mut_document/write_layouts.py`:
+
+1. **Contour levels** — midpoints `1.5, 2.5, …, n+0.5` (`DefNumLevels = n_zones`).
+2. **Labels** — `Formatting = CustomLabel`; append `Docs/layouts/CustomLabels_{domain}.dat` after the mesh SZPLT (see `_read_custom_labels`).
+3. **Bands** — Override band colors on; override **1** Active = **White**; `StartLevel = n_zones`, `EndLevel = n_zones+1`; Contour level range `ContinuousColor` **CMin = 0**, **CMax = n_zones+1** (3 zones → 0…4).
+4. **Legend** — show, right side (`X ≈ 95`), `OverlayBarGrid = No`, filled box (`_legend_zone_right`).
+5. **Colour map** — `Sequential - Viridis`.
+
+Do not use Integer labels or top-left legend for zone floods. Per-zone volume pages (`{domain}_Zone_<nn>.lay` / `_zone_volume_style`) stay PrimaryValue with legend off — different purpose.
