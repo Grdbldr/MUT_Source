@@ -1,5 +1,6 @@
 module MUT  !### Modflow-USG Tools
     use GeneralRoutines
+    use StringUtilities, only: StripComments
     use error_param
     use MeshGen
     use gb
@@ -92,9 +93,7 @@ module MUT  !### Modflow-USG Tools
         
         ! Ways to define the 2D template mesh
         character(MAX_INST) :: MeshFromGb_CMD          =   '2d mesh from gb'
-        character(MAX_INST) :: QuadtreeMeshFromGWV_CMD =   '2d quadtree mesh from groundwater vistas'
         character(MAX_INST) :: GenerateUniformRectangles_CMD  =   'generate uniform rectangles'
-        character(MAX_INST) :: GenerateVariableRectangles_CMD  =   'generate variable rectangles'
         character(MAX_INST) :: GenerateSegmentsFromXYZEndpoints_CMD  =   'generate segments from xyz endpoints'
         character(MAX_INST) :: ReadMesh_CMD  =   'read mesh'
         

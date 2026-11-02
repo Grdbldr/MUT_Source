@@ -21,7 +21,7 @@ module MUSG_InstructionParser
     use NumericalMesh, only: mesh
     use MeshGen, only: ReadMeshBIN, ReadGridBuilderMesh, GenerateUniformRectangles, GenerateVariableRectangles
     
-    ! TemplateBuild is in Modflow_USG.f90, so we'll need to call it from there
+    ! TemplateBuild is in MUSG_Mesh and is called from BuildModflowUSG
     ! For now, we'll keep the mesh generation logic partially in BuildModflowUSG
     
     implicit none
@@ -129,6 +129,7 @@ module MUSG_InstructionParser
         
         character(MAX_STR) :: FName
         JustBuilt = .false.
+        if (.false.) write(*,*) modflow%prefix  ! caller passes Modflow; this handler does not use it
         
         if(index(instruction, ReadMesh_CMD) /= 0) then
             read(FnumMUT,'(a)') FName
@@ -156,9 +157,8 @@ module MUSG_InstructionParser
     !----------------------------------------------------------------------
     subroutine HandleDomainGenerationInstruction(instruction, FNumMUT, TMPLT, Modflow, JustBuilt, EnableQGISOutput)
         ! Handle domain generation instructions (GenerateSWFDomain, GenerateLayeredGWFDomain, GenerateCLNDomain)
-        ! Note: The actual domain generation routines are in Modflow_USG.f90 due to complex dependencies
-        ! This handler just identifies which instruction was called
-        ! Note: JustBuilt is set in BuildModflowUSG after the domain is actually built, not here
+        ! BuildModflowUSG matches the command and builds the domain. This handler only clears JustBuilt.
+        ! JustBuilt is set again in BuildModflowUSG after the domain is actually built.
         implicit none
         character(*), intent(in) :: instruction
         integer(i4), intent(in) :: FNumMUT
@@ -167,16 +167,10 @@ module MUSG_InstructionParser
         logical, intent(out) :: JustBuilt
         logical, intent(in) :: EnableQGISOutput
         
-        character(MAX_INST) :: GenerateSWFDomain_CMD = 'generate swf domain'
-        character(MAX_INST) :: GenerateLayeredGWFDomain_CMD = 'generate layered gwf domain'
-        character(MAX_INST) :: GenerateCLNDomain_CMD = 'generate cln domain'
-        
-        ! JustBuilt is set in BuildModflowUSG after the domain is actually built
-        ! This handler doesn't modify JustBuilt - it's just a placeholder parameter
+        ! JustBuilt is set in BuildModflowUSG after the domain is actually built.
+        ! Command strings are matched there; this handler only clears JustBuilt.
+        if (.false.) write(*,*) instruction(1:1), FNumMUT, TMPLT%nNodes, modflow%prefix(1:1), EnableQGISOutput
         JustBuilt = .false.
-        
-        ! These routines are called from BuildModflowUSG after this handler returns
-        ! The handler just identifies the instruction type
     end subroutine HandleDomainGenerationInstruction
     
     !----------------------------------------------------------------------
@@ -190,6 +184,7 @@ module MUSG_InstructionParser
         type(mesh), intent(inout) :: TMPLT
         
         character(MAX_INST) :: NewZone_CMD = 'new zone'
+        if (.false.) write(*,*) modflow%prefix(1:1), TMPLT%nNodes
         
         ! These routines are still in Modflow_USG.f90
         ! This handler routes to the appropriate domain
@@ -218,6 +213,7 @@ module MUSG_InstructionParser
         type(mesh), intent(inout) :: TMPLT
         
         character(MAX_INST) :: FlagChosenCellInactive_CMD = 'flag chosen cells inactive'
+        if (.false.) write(*,*) modflow%prefix(1:1), TMPLT%nNodes
         
         ! These routines are still in Modflow_USG.f90
         ! This handler routes to the appropriate domain
@@ -534,6 +530,7 @@ module MUSG_InstructionParser
         character(MAX_INST) :: AssignDepressiontoSWF_CMD = 'swf depression storage height'
         character(MAX_INST) :: AssignObstructiontoSWF_CMD = 'swf obstruction storage height'
         character(MAX_INST) :: AssignDepthForSmoothingtoSWF_CMD = 'swf depth for smoothing'
+        if (.false.) write(*,*) ActiveDomain  ! commands name the domain; caller still passes this
         
         ! GWF material properties
         if(index(instruction, AssignMaterialtoGWF_CMD) /= 0) then

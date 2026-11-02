@@ -29,11 +29,21 @@ Do not treat generated `.aux` / `.toc` / `.idx` / `.pdf` as source of truth.
 
 - Command (from MUT_Source root, after deploying `mut.exe`): `.\Tools\verify_release.ps1`
 - Working tree: `C:\Work\Examples-Release\Verification` (`VerificationFolder.List` folders only; `Demonstration` is ignored)
-- Baseline: `C:\Work\Examples-Base` (model folders stay directly under that folder)
+- Baseline: `C:\Work\Examples-Base\Verification` (same folder names as the release verification list; demonstration baselines are under `Examples-Base\Demonstration`)
 - **Never** copy MUT_Examples → Examples-Release. After a successful run the script calls `Verification\ToRepos.bat` so Robocopy publishes verification inputs into `C:\_repo\GrdBldr\MUT_Examples\Verification`. Demonstration models are published separately with `Demonstration\ToRepos.bat`
 - Flags: `-SkipBatch`, `-SkipExport`, `-SkipPdf`, `-SkipToRepos`
 - Appendix: `Docs/User's Guide/VerifyRelease.tex` (how to run) plus generated `ReleaseComparison.tex` and PNGs under `Imagery/verification/`
 - Commit MUT_Source (appendix) and MUT_Examples (published inputs) separately; do not auto-push. Do not auto-promote Examples-Release → Examples-Base
+
+## Cutting a version
+
+- Command (from MUT_Source root): `py -3 .\Tools\mut_version.py`
+- `--dry-run` prints the next `yyyy.nnn` and does nothing else
+- First version of a calendar year is `{year}.000`; later versions in that year increment the three-digit counter
+- Writes `GeneralRoutines.f90`, the User's Guide title page, `Modifications.tex`, and the `PROGRESS.md` version lines
+- Builds `Release|x64` only if `x64\Release\Modflow-User-Tools.exe` lacks the new version string, then runs `.\Tools\verify_release.ps1`
+- Documented in `Docs/User's Guide/VerifyRelease.tex`
+- Does not commit, push, or copy Examples-Release onto Examples-Base
 
 ## USG simulator (external)
 

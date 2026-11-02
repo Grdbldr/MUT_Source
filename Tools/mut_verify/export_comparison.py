@@ -47,7 +47,8 @@ def export_comparison_frames(
     """Export one PNG per layout frame. Returns (ok, message, exported list).
 
     ``cwd`` is the Tecplot working directory. Pass the Verification folder so
-    layout paths such as ``10_Forsyth\\...`` and ``..\\..\\Examples-Base\\...``
+    layout paths such as ``10_Forsyth\\...`` and
+    ``..\\..\\Examples-Base\\Verification\\...``
     resolve next to the models.
     """
     frames = parse_layout_frames(layout_path)

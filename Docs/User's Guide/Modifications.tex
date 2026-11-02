@@ -1,4 +1,10 @@
 \label{chapter:modifications}
+\label{changes:2026.000}
+Changes in version 2026.000:
+\begin{itemize}
+\item New developer command \fpath{Tools\mut_version.py} (Appendix~\ref{sec:mut_version}). On the first version of a calendar year it sets the version to that year and 000 (for example 2026.000). Later versions in the same year increment the three-digit counter. The command writes the version into the source and this User's Guide, builds \texttt{Release|x64} when \fpath{x64\Release\Modflow-User-Tools.exe} does not already contain that version, and runs the verification suite.
+\end{itemize}
+
 \label{changes:2025.038}
 Changes in version 2025.038:
 \begin{itemize}

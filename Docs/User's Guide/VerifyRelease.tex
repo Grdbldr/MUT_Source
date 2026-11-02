@@ -4,7 +4,7 @@
 This appendix is for developers who rebuild the verification models and compare them with the previous-version baseline. The demonstration problems themselves are described in Chapter~\ref{chapter:ModelVerification}.
 
 \section{Running the comparison}
-The working tree is \fpath{C:\Work\Examples-Release}. Verification models are in \fpath{C:\Work\Examples-Release\Verification}. The previous-version baseline is \fpath{C:\Work\Examples-Base}, where each model folder stays directly under that folder. Do not copy \texttt{MUT\_Examples} into Examples-Release. After a successful comparison, \fpath{Verification\ToRepos.bat} publishes verification inputs into \fpath{MUT_Examples\Verification}. Demonstration models live in \fpath{C:\Work\Examples-Release\Demonstration} and are published separately by that folder's \fpath{ToRepos.bat} into \fpath{MUT_Examples\Demonstration}.
+The working tree is \fpath{C:\Work\Examples-Release}. Verification models are in \fpath{C:\Work\Examples-Release\Verification}. The previous-version baseline is \fpath{C:\Work\Examples-Base}. Verification baselines are in \fpath{C:\Work\Examples-Base\Verification} (same folder names as the release list). Demonstration baselines are in \fpath{C:\Work\Examples-Base\Demonstration}. Do not copy \texttt{MUT\_Examples} into Examples-Release. After a successful comparison, \fpath{Verification\ToRepos.bat} publishes verification inputs into \fpath{MUT_Examples\Verification}. Demonstration models live in \fpath{C:\Work\Examples-Release\Demonstration} and are published separately by that folder's \fpath{ToRepos.bat} into \fpath{MUT_Examples\Demonstration}.
 
 The models to run are listed in \texttt{VerificationFolder.List} in the Verification folder: one folder name per line. Blank lines and comments that begin with \texttt{\#} or \texttt{!} are ignored. Folders that are not in the list, including everything under Demonstration, are ignored.
 
@@ -36,3 +36,18 @@ The Python tool can be called directly (this path does not run \texttt{ToRepos.b
 \end{verbatim}
 
 \texttt{mut\_verify} lives in the source repository (\texttt{Tools/mut\_verify}); it is not deployed to \bin. It writes the comparison figures under \texttt{Imagery/verification/} and the results section that follows. Commit the source appendix separately from any \texttt{MUT\_Examples} inputs published by \texttt{ToRepos.bat}.
+
+\section{Creating a version}
+\index{mut\_version}
+\label{sec:mut_version}
+\texttt{mut\_version} cuts the next \mut\ version, updates this User's Guide, builds \texttt{Release|x64} when the executable does not already contain that version, and then runs \texttt{verify\_release.ps1}.
+
+The version number is \texttt{yyyy.nnn}: a four-digit year and a three-digit counter, read from \texttt{MUTVersion} in \texttt{GeneralRoutines.f90}. If today's calendar year is ahead of \texttt{yyyy}, the new version is that year and \texttt{000} (the first version of the year; for example \texttt{2026.000}). If the years match, the counter is incremented (\texttt{2026.000} becomes \texttt{2026.001}). If the clock year is behind the version year, the command stops and does not write. The \texttt{DEBUG} and \texttt{RELEASE} suffixes on the two \texttt{MUTVersion} strings are left as they are.
+
+From the \mut\ source repository:
+\begin{verbatim}
+    cd C:\_repo\GrdBldr\MUT_Source
+    python .\Tools\mut_version.py --dry-run
+    python .\Tools\mut_version.py
+\end{verbatim}
+\texttt{--dry-run} prints the next version and does not write, build, or run the models. A live run writes the version into \texttt{GeneralRoutines.f90}, the title page (version and month), and a new section at the top of the modifications list. Pass \texttt{--note} to supply that section's item text; otherwise the item describes this command. The command builds \texttt{Modflow-User-Tools.sln} with configuration \texttt{Release} and platform \texttt{x64} only when \fpath{x64\Release\Modflow-User-Tools.exe} does not already contain the new version. The Release post-build copies \texttt{mut.exe} into \bin. It then calls \texttt{verify\_release.ps1}, which re-solves the verification list, refreshes this appendix, and rebuilds the User's Guide PDF. It does not commit or push, and it does not copy Examples-Release onto Examples-Base.

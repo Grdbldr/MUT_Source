@@ -132,10 +132,12 @@ def compare_folder(release_dir: Path, base_dir: Path, folder: str) -> dict[str, 
     """Compare IN-OUT for one verification folder.
 
     Current results are read from ``release_dir/Verification/<folder>``.
-    The baseline stays flat: ``base_dir/<folder>`` (Examples-Base).
+    Baselines use the same split: ``base_dir/Verification/<folder>``
+    (Examples-Base\\Verification). Demonstration baselines live under
+    ``base_dir/Demonstration/<folder>`` and are not compared here.
     """
     cur_path = budget_path(release_dir / "Verification" / folder)
-    base_path = budget_path(base_dir / folder)
+    base_path = budget_path(base_dir / "Verification" / folder)
     result: dict[str, object] = {
         "folder": folder,
         "status": "missing",
@@ -191,7 +193,38 @@ def compare_folder(release_dir: Path, base_dir: Path, folder: str) -> dict[str, 
     else:
         result["status"] = "differ"
         result["note"] = f"IN-OUT series differ (max |diff| = {diff:.3g})"
+        result["cause"] = _change_cause(cur_t, cur_v, base_t, aligned, times_match, diff)
     return result
+
+
+def _change_cause(
+    cur_t: list[float],
+    cur_v: list[float],
+    base_t: list[float],
+    aligned: list[float],
+    times_match: bool,
+    diff: float,
+) -> str:
+    """Factual cause for a real IN-OUT difference. Not used when the series match."""
+    peak_t = cur_t[0] if cur_t else 0.0
+    peak = -1.0
+    for i, (current, baseline) in enumerate(zip(cur_v, aligned)):
+        delta = abs(current - baseline)
+        if delta > peak:
+            peak = delta
+            peak_t = cur_t[i]
+    if times_match:
+        where = (
+            f"The series share TOTAL TIME values. "
+            f"The largest IN-OUT difference is {diff:.3g} at TOTAL TIME {peak_t:.6g}."
+        )
+    else:
+        where = (
+            f"The TOTAL TIME lists differ ({len(cur_t)} current records, "
+            f"{len(base_t)} baseline records), so the baseline was compared by time. "
+            f"The largest IN-OUT difference is {diff:.3g} at TOTAL TIME {peak_t:.6g}."
+        )
+    return "Cause: " + where
 
 
 def first_version(results: list[dict[str, object]], key: str) -> str | None:

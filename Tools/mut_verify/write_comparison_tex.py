@@ -43,7 +43,8 @@ def write_stub(tex_path: Path) -> None:
     tex_path.write_text(
         r"""\section{Comparison results}
 This section compares the verification models listed in \texttt{VerificationFolder.List}
-against the previous-version baseline (\fpath{C:\Work\Examples-Base}).
+against the previous-version baseline
+(\fpath{C:\Work\Examples-Base\Verification}).
 Solid lines are the current \mut\ release; dashed lines are the baseline.
 
 Run \texttt{Tools/verify\_release.ps1} from the \mut\ source repository to
@@ -55,49 +56,12 @@ replace this placeholder with the comparison figures.
     )
 
 
-# Durable explanations keyed by VerificationFolder.List folder (lowercase).
-# These survive appendix regeneration; keep in sync with Modifications.tex 2025.014.
-_FOLDER_NOTES = {
-    "3_0_swf_chd": (
-        r"Cause: version 2025.014 began writing both start and end heads on "
-        r"\swf\ CHD records (\mfus\ requires both). The 2025.012 baseline wrote "
-        r"only the assigned head. The outlet cell (node 202) now has start and "
-        r"end heads both equal to the assigned value $1.000001$ (the cell "
-        r"starting head already matches the CHD). Completing the two-head "
-        r"record changes \texttt{OUT\_SWF CONST HEAD} through the run "
-        r"(about $0.3873$ to $0.3857$~m$^3$/s at $t=163$~s). Sibling example "
-        r"\texttt{3\_SWF} uses a critical-depth outlet instead of CHD and is "
-        r"unchanged."
-    ),
-    "3_1_cln_for_swf": (
-        r"Cause: the same 2025.014 CHD change, for \cln. The outlet record is "
-        r"now a start-to-end ramp from the cell starting head to the assigned "
-        r"CHD $1.000001$ (they differ only in the last decimal place). The "
-        r"2025.012 file had a single assigned head, which \mfus\ applied as an "
-        r"instantaneous shock. That produced a first-step "
-        r"\texttt{IN\_CLN STORAGE} pulse of about $0.00415$ and a $1\%$ "
-        r"mass-balance discrepancy; the ramp removes the shock."
-    ),
-}
-
-_INTERPRETATION = r"""
+_METHOD = r"""
 Numeric status uses the ASCII volume-budget \texttt{IN - OUT} series, compared
 record-by-record when both files list the same \texttt{TOTAL TIME} values.
 \mfus\ often writes several budget dumps at the same time at a stress-period
 boundary. Comparing by interpolated time would pair later dumps with the first
-dump at that time and can false-flag models such as
-\texttt{6\_Abdul\_Prism\_Cell}. With index-wise comparison those examples match
-the 2025.012 baseline bit-for-bit (349 records, max $|$diff$|$ of 0).
-
-The only remaining differences versus 2025.012 are \texttt{3\_0\_SWF\_CHD} and
-\texttt{3\_1\_CLN\_for\_SWF}. From version 2025.014, \cln\ and \swf\ CHD records
-in \texttt{Modflow.chd} write both a start head (the cell starting head) and an
-end head (the assigned constant head). \mfus\ requires both values and
-interpolates between them over the stress period so the assigned head is not
-applied as an instantaneous shock. Version 2025.012 wrote only the assigned
-head on those records. \gwf\ CHD records already used two heads (both equal to
-the assigned value). See also the 2025.014 note in
-Appendix~\ref{chapter:modifications}.
+dump at that time. A cause is stated only when the series differ.
 """
 
 
@@ -111,6 +75,22 @@ def _status_phrase(status: str) -> str:
         "incomparable": "Could not compare",
         "not_run": "Not compared",
     }.get(status, status)
+
+
+def _append_row_text(parts: list[str], row: dict[str, object]) -> None:
+    """Status line, plus a cause only when this model actually changed."""
+    parts.append(
+        tex_escape(
+            _status_phrase(str(row["status"])) + ". " + str(row.get("note", ""))
+        )
+    )
+    parts.append("")
+    if str(row.get("status")) == "match":
+        return
+    cause = row.get("cause")
+    if isinstance(cause, str) and cause.strip():
+        parts.append(tex_escape(cause))
+        parts.append("")
 
 
 def _summary_table(rows: list[dict[str, object]]) -> str:
@@ -171,7 +151,7 @@ def write_comparison_tex(
     if export_note and not skip_note:
         parts.append(_export_note_tex(export_note) + ".")
         parts.append("")
-    parts.append(_INTERPRETATION.strip())
+    parts.append(_METHOD.strip())
     parts.append("")
     parts.append(_summary_table(budget_rows))
 
@@ -179,16 +159,7 @@ def write_comparison_tex(
         row = budget_by_folder.get(folder.lower()) if folder else None
         parts.append(r"\section{" + tex_escape(name) + "}")
         if row:
-            parts.append(
-                tex_escape(
-                    _status_phrase(str(row["status"])) + ". " + str(row.get("note", ""))
-                )
-            )
-            parts.append("")
-            folder_note = _FOLDER_NOTES.get(folder.lower()) if folder else None
-            if folder_note:
-                parts.append(folder_note)
-                parts.append("")
+            _append_row_text(parts, row)
         png_src = png_by_number.get(number)
         stem = slug(name)
         if png_src is None:
@@ -233,12 +204,7 @@ def write_comparison_tex(
         row = budget_by_folder.get(folder.lower())
         parts.append(r"\section{" + tex_escape(folder) + "}")
         if row:
-            parts.append(
-                tex_escape(
-                    _status_phrase(str(row["status"])) + ". " + str(row.get("note", ""))
-                )
-            )
-            parts.append("")
+            _append_row_text(parts, row)
         parts.append(
             r"\texttt{BatchComparisonPlots.lay} does not currently plot this model."
         )

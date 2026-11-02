@@ -1295,8 +1295,8 @@ Module MeshGen
         integer(i4) :: FNumMUT
         type (mesh) TMPLT
         
-        integer(i4) :: FnumTop
-		character(MAX_STR) :: FNameTop
+  !      integer(i4) :: FnumTop
+		!character(MAX_STR) :: FNameTop
 
 
         integer(i4) :: j

@@ -1,8 +1,8 @@
 # MUT — Current progress
 
-**Last updated:** 2026-10-30
-**Version in code:** 2025.038 (`GeneralRoutines.f90`)
-**Version in User's Guide:** 2025.038 (title page and `Modifications.tex`)
+**Last updated:** 2026-11-01
+**Version in code:** 2026.000 (`GeneralRoutines.f90`)
+**Version in User's Guide:** 2026.000 (title page and Modifications.tex)
 **Active plan:** none
 
 ## Done recently
@@ -171,7 +171,7 @@
 
 - 2025.032: material-overwrite `WarnMsg` in `MUSG_MaterialProperties.f90` (`CheckMaterialOverwrite`, `MaterialAssignmentSummary`). Per-cell (GWF `idMaterial`) / per-zone (SWF `idSWFMaterial`, CLN `idCLNMaterial`) trackers; warns when an assignment replaces a different material (hint points at `clear chosen zones` when >1 zone is chosen). Pre-write eco summary of cells/zones per material, plus a warning when a multi-zone domain ends with one material after overwrites. Triggered by 14 KURT models where missing `clear chosen zones` gave every GWF cell Host Rock. `7_SuperSlab`-style base+subregion overwrites also warn (documented as ignorable in `GWF.tex`).
 
-- Example trees are split into `Verification` and `Demonstration` under both `C:\Work\Examples-Release` and `MUT_Examples`. Each folder has its own `ToRepos.bat`. Verification still compares against the flat `Examples-Base` tree. Demonstration publish copies the seven chosen models (including `_BuildTriangularMesh`) into `MUT_Examples\Demonstration`.
+- Example trees are split into `Verification` and `Demonstration` under both `C:\Work\Examples-Release` and `MUT_Examples`. Each folder has its own `ToRepos.bat`. Verification compares against `Examples-Base\Verification` (same folder names). Demonstration baselines live under `Examples-Base\Demonstration`. Demonstration publish copies the seven chosen models (including `_BuildTriangularMesh`) into `MUT_Examples\Demonstration`.
 
 - 2025.030: release verification re-run (16 PNGs, `ReleaseComparison.tex`). `Tools/mut_verify/write_comparison_tex.py` now emits the Tecplot export path and stub baseline path as `\fpath{...}` and uses `\mfus` in the CHD notes, so regenerated appendices keep breakable paths.
 
@@ -196,7 +196,7 @@
 - `GWF_WaterTable.lay`: iso-surface is contour group 2 = Pressure Head at 0 (new variable index = nvars+1 after AlterData). SZL variable names are CR-separated in the file tail (`GWF to STORAGE` is var 10 on Abdul; a 9-name schema had bound the iso-surface to that CBB field). Zone `ShowIsosurfaces = Yes`; 3× vertical exaggeration; factory XYZ view and contour legend top-left.
 - SZPLT replace while Tecplot has the file mapped: `TecIO_DeleteIfExists` no longer skips a locked `.tecplot.szplt` (that path leaked the Fortran unit and surfaced as `tecend142: TecIO error -1` / `Cannot write to file`). It now stops with a message to close the dataset in Tecplot 360. Reproduced on Abdul `_build` with `tec360` holding `_buildo.Modflow.GWF.tecplot.szplt`.
 - Default-on model documentation: after a successful `mut _build` or `mut _post`, MUT runs `%USERBIN%\mut_document\mut_document.py --skip-export` unless that MUT file contains `no model documentation` (build only / post only / both / neither). Missing Python, the script, or pdflatex is a `WarnMsg`; MUT still ends with `Normal exit`. Manual `python %USERBIN%\mut_document\mut_document.py` remains for PNG export.
-- Release-verification appendix: `Tools/verify_release.ps1` runs folders listed in `VerificationFolder.List` in `C:\Work\Examples-Release\Verification` against flat `C:\Work\Examples-Base`, exports `BatchComparisonPlots.lay` frames, writes `ReleaseComparison.tex` (User's Guide Appendix D results), then publishes verification inputs with `Verification\ToRepos.bat`. Never copies MUT_Examples → Examples-Release. Versus 2025.012: Abdul matches bit-for-bit once IN–OUT is compared index-wise (duplicate TOTAL TIME dumps at SP boundaries were a false positive). `3_0_SWF_CHD` and `3_1_CLN_for_SWF` differ because 2025.014 writes CLN/SWF CHD as start→end head ramps; `3_SWF` (critical depth) is unchanged.
+- Release-verification appendix: `Tools/verify_release.ps1` runs folders listed in `VerificationFolder.List` in `C:\Work\Examples-Release\Verification` against `C:\Work\Examples-Base\Verification`, exports `BatchComparisonPlots.lay` frames, writes `ReleaseComparison.tex` (User's Guide Appendix D results), then publishes verification inputs with `Verification\ToRepos.bat`. Never copies MUT_Examples → Examples-Release. Versus 2025.012: Abdul matches bit-for-bit once IN–OUT is compared index-wise (duplicate TOTAL TIME dumps at SP boundaries were a false positive). `3_0_SWF_CHD` and `3_1_CLN_for_SWF` differ because 2025.014 writes CLN/SWF CHD as start→end head ramps; `3_SWF` (critical depth) is unchanged.
 - Default FE Tecplot is one TecIO SZL `.tecplot.szplt` per dataset (`FileFormat=1`). `_post` writes a single file with all output times (later zones share XYZ, four static cell fields, and connectivity from zone 1; `tecflush142` retains zone 1 via a by-reference wrapper because vendor `tecio.f90` incorrectly marks the first argument `VALUE`). Velocity is `_posto.*.Velocity.tecplot.szplt` sharing XYZ+connectivity. Opt-in `write ascii tecplot output` restores `.tecplot.dat`. Classic PLT grid+sol writers removed.
 - Binary Tecplot `_post` (Abdul prism): 2018 R2 solution files may contain only one solution time — superseded by SZPLT multi-time files in 2025.024
 - Velocity Tecplot (`DomainVelocityBinaryToTecplot`): under `nodal control volumes`, do not mark Head/Vx/Vy/Vz as `CELLCENTERED` (values are nodal; E is FE element count) — fixes Tecplot “Bad or Missing FE Cell Indices”
@@ -238,4 +238,4 @@
 - Model documentation: `C:\_repo\Work_v2\KURT_Model\2_models\1_Regional_Boundary_Average_Rainfall`
 - GSTR: `C:\_repo\Work_v2\KURT_Model\` (look for `4_GSTR` / `_build.mut` under transient-rainfall models)
 - Deployed MUT: `C:\_repo\Grdbldr\MUT_Examples\_MUT_USERBIN\mut.exe`
-- Release verification: `C:\Work\Examples-Release\Verification` vs flat `C:\Work\Examples-Base`
+- Release verification: `C:\Work\Examples-Release\Verification` vs `C:\Work\Examples-Base\Verification`
