@@ -1,0 +1,241 @@
+#!MC 1410
+$!SetStyleBase Factory
+$!Page
+  Name = 'SWF Zone 1'
+  PaperAttributes
+    {
+    BackgroundColor = White
+    IsTransparent = No
+    OrientPortrait = No
+    ShowGrid = No
+    ShowRuler = No
+    ShowPaper = Yes
+    PaperSize = Letter
+    }
+$!GlobalFrame
+  FrameHeaderHeight = 0.12
+  FrameHeaderFormat = '&(FRAMENAME)'
+$!FrameLayout
+  ShowHeader = No
+  IsTransparent = No
+  HeaderColor = Black
+  XYPos
+    {
+    X = 0.3500
+    Y = 0.3000
+    }
+  Width = 10.3000
+  Height = 7.6000
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/matched/_buildo.Modflow.SWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/matched/_buildo.Modflow.SWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  ReadDataOption = Append
+  ResetStyle = No
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'SWF Zone 1'
+$!ActiveFieldMaps = [1-2]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!AlterData
+  Equation = '{Zone Keep} = 1'
+  ValueLocation = CellCentered
+$!AlterData  [2]
+  Equation = '{Zone Keep} = 1 - MIN(ABS(V4 - 1), 1)'
+$!GlobalContour  1
+  Var = 4
+  DefNumLevels = 1
+  Legend
+    {
+    Show = No
+    }
+$!ContourLevels New
+  ContourGroup = 1
+  RawData
+1
+1.5
+$!FieldMap  [1]
+  Mesh
+    {
+    Show = No
+    }
+  Contour
+    {
+    Show = No
+    }
+  Shade
+    {
+    Show = Yes
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Surfaces
+    {
+    SurfacesToPlot = BoundaryFaces
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    UseTranslucency = Yes
+    SurfaceTranslucency = 80
+    }
+$!FieldMap  [2]
+  Mesh
+    {
+    Show = Yes
+    Color = Black
+    }
+  Contour
+    {
+    Show = Yes
+    ContourType = PrimaryValue
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Shade
+    {
+    Show = Yes
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    UseTranslucency = No
+    }
+$!FieldLayers
+  ShowMesh = Yes
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowEdge = Yes
+  UseLightingEffect = Yes
+  UseTranslucency = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Blanking
+  Value
+    {
+    Include = Yes
+    Constraint 1
+      {
+      Include = Yes
+      VarA = 9
+      RelOp = LessThan
+      ValueCutoff = 0.5
+      }
+    }
+$!AttachText
+  AnchorPos
+    {
+    X = 50
+    Y = 97
+    }
+  TextShape
+    {
+    FontFamily = 'Helvetica'
+    IsBold = Yes
+    SizeUnits = Frame
+    Height = 3.5
+    }
+  Anchor = HeadCenter
+  Text = 'SWF Zone 1'

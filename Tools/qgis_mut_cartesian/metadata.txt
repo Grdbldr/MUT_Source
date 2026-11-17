@@ -1,0 +1,12 @@
+[general]
+name=MUT Cartesian Model
+qgisMinimumVersion=3.28
+description=Define a local Cartesian MODFLOW template with uniform, variable, or graded rectangles, including negative coordinates. Writes _build.mut for the template mesh.
+about=Plugins > MUT Cartesian Model opens Define Cartesian model. The project uses model X and Y about a local origin, not a map projection. Uniform rectangles take a length, a count, and an origin in X and in Y. Variable rectangles take strictly increasing coordinate lists. Graded rectangles take extents and repeating grade rows (from, to, start size, stretch, max size). Show grid draws the quads on the canvas. Write MUT project writes 3_models/<name>/_build.mut and _post.mut. The build stops at the template mesh.
+version=0.1.1
+author=Rob McLaren
+email=robertmclaren231@gmail.com
+category=Plugins
+tags=hydrogeology,groundwater,MODFLOW,MUT,Cartesian
+experimental=True
+deprecated=False

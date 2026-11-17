@@ -84,6 +84,16 @@ class CrestElevation(unittest.TestCase):
         self.assertIsNone(crest_elevation({}))
         self.assertIsNone(crest_elevation({"target": {"maximum_high_m": None}}))
 
+    def test_control_stage_wins(self):
+        dam = {
+            "control_m": 481.2,
+            "control_source": "kiwis_median_m",
+            "dem_level_m": 480.0,
+            "target": {"maximum_high_m": 482.0},
+            "invert_m": 470.0,
+        }
+        self.assertEqual(crest_elevation(dam), (481.2, "kiwis_median_m"))
+
 
 class MatchedDams(unittest.TestCase):
     def test_loads_from_stats(self):
@@ -110,6 +120,46 @@ class MatchedDams(unittest.TestCase):
 
     def test_empty_missing_file(self):
         self.assertEqual(load_matched_dams(Path("/no/such/sources.json")), [])
+
+    def test_geojson_inventory_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sources = root / "1_data" / "surfaces" / "sources.json"
+            sources.parent.mkdir(parents=True)
+            sources.write_text(
+                json.dumps({"stats": {"dams": {"dams": [{"name": "From sources", "lake": "Old Lake"}]}}}),
+                encoding="utf-8",
+            )
+            inventory = root / "1_data" / "dams" / "control_structures.geojson"
+            inventory.parent.mkdir(parents=True)
+            inventory.write_text(
+                json.dumps(
+                    {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "properties": {
+                                    "name": "Luther Dam",
+                                    "lake": "Luther Lake",
+                                    "control_m": 482.0,
+                                    "control_source": "maximum_high_m",
+                                },
+                                "geometry": {"type": "Point", "coordinates": [-80.4, 43.9]},
+                            },
+                            {
+                                "type": "Feature",
+                                "properties": {"name": "Orphan weir", "lake": ""},
+                                "geometry": {"type": "Point", "coordinates": [-80.5, 43.9]},
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            matched = load_matched_dams(sources)
+            self.assertEqual([d["name"] for d in matched], ["Luther Dam"])
+            self.assertEqual(matched[0]["control_m"], 482.0)
 
 
 class DownstreamAndInstructions(unittest.TestCase):
@@ -167,6 +217,27 @@ class DownstreamAndInstructions(unittest.TestCase):
         self.assertIn(f"{DEFAULT_CONDUCTANCE:.6g}", text)
         self.assertIn("clear chosen cells", text)
         self.assertIn("choose cell at xyz", text)
+        self.assertNotIn("invert=", text)
+
+    def test_instructions_record_invert(self):
+        s = FlowControlStructure(
+            dam_name="Shand Dam",
+            lake_name="Lake Belwood",
+            crest_m=425.379,
+            crest_source="maximum_high_m",
+            x_up=1.0,
+            y_up=2.0,
+            z_up=420.0,
+            x_down=3.0,
+            y_down=4.0,
+            z_down=420.0,
+            invert_m=410.5,
+            invert_source="bathymetry_bed",
+        )
+        text = instructions_text([s])
+        self.assertIn("425.379000", text)
+        self.assertIn("invert=410.500 (bathymetry_bed)", text)
+        self.assertEqual(text.split("swf drain return")[1].split()[0], "425.379000")
         with tempfile.TemporaryDirectory() as tmp:
             out = write_flow_control_instructions(Path(tmp) / "SWF_FlowControlStructures.instructions", [s])
             self.assertTrue(out.is_file())

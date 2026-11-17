@@ -30,6 +30,14 @@ The \swf\ domain is generated using this instruction:
     After a successful generate, \mut\ writes \fpath{<prefix>.swf.DomainBIN} and a \fpath{.reuse} stamp so later builds can skip generation when the template and elevation inputs are unchanged (same pattern as the \gwf\ DomainBIN).
     }
 
+By default the \swf\ plan mesh is that template, so each \swf\ cell is the \gwf\ cell of the same index on the top layer. A finer \swf\ mesh is named with this instruction, which must come before {\sf top elevation} so the elevation list has one value per \swf\ node:
+
+\ins{swf mesh from gb}
+    {The next line is a \gb\ file prefix with no extension (at most 80 characters), read the same way as {\sf 2d mesh from gb}.
+    That mesh is used only for the \swf\ domain. The \gwf\ domain keeps the template.
+    The \fpath{.reuse} stamp includes the \fpath{.grd}, \fpath{.xyc}, \fpath{.in3} and \fpath{.ean} files.
+    }
+
 Here, the \textsf{top elevation} instruction has the same options as described in Section~\ref{section:topelev} for the \gwf\ domain.
 
 Currently, the element zone numbering for the \swf\ domain is determined by the instruction used to generate the template mesh:
@@ -46,8 +54,9 @@ The \swf-\swf\ lateral cell connection lengths and areas are defined in the same
 
 \swf-\gwf\ cell connection properties vary on a cell-by-cell basis:
 \begin{itemize}
-     \item By default, the \swf-\gwf\ connection length is assigned a value of 0.001.
-     \item The vertical \swf-\gwf\ connection area is defined in the same way as it is for vertical \gwf-\gwf\ cell connections (see Section~\ref{section:GWFCellConnections}).
+     \item By default, the \swf-\gwf\ connection length is assigned a value of 0.001. The same length is written on every link from that \swf\ cell.
+     \item When the \swf\ mesh is the template (or the node coordinates and connectivity match within 1~mm), each \swf\ cell has one link to the \gwf\ cell of the same index and the connection area is the cell area.
+     \item When {\sf swf mesh from gb} names a different mesh, \mut\ intersects the same control-volume pieces used for the cell area (for nodal control volumes, the triangles from a node to an edge midpoint and the element centre; for a mesh-centred model, the element polygon). Each overlap that is larger than a sliver is one link: the \swf\ cell, the top-layer \gwf\ node, and that area. Several \swf\ cells may share one \gwf\ node. A \swf\ cell whose links do not add up to its area, or a \gwf\ cell whose links exceed its area, is reported.
 \end{itemize}
 
 You can use this instruction to change the \swf-\gwf\ cell connection length after making a cell selection (see the instructions described on page~\pageref{page:cellSelect} for the \gwf\ domain):
@@ -185,6 +194,8 @@ By default, the instruction {\sf postprocess existing modflow model} writes hydr
             \item \str{FName}  The hydraulic head solution in the file \str{FName} will be assigned as the initial head in the currently active domain.
         \end{enumerate}
     }
+
+On the \swf\ domain the depth is that head minus the cell bed.  A head below the bed (a negative depth) is raised so the depth is \(10^{-4}\)~m, converted into the model length unit.  Positive depths are left unchanged.  The raised head is written to the \swf\ package and is the SWF Initial Depth in the build \tecplot\ file.  One warning reports how many cells were raised.  \gwf\ and \cln\ heads from the same instruction are not changed.
 
 The following example uses the instruction to start a simulation with \swf\ heads from a previous run:
 

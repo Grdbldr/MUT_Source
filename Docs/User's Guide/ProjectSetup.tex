@@ -1,0 +1,8 @@
+\label{section:ProjectSetup}
+{\sf Project Setup} is the first section of the \qgis\ plugin.  It names the project, describes the hydrogeological system, and chooses the output folder before the template mesh is drawn.
+
+The project name, the description, and the output folder are saved in \fpath{project.yaml}.  {\sf Open existing project.yaml...} loads a project that was saved earlier.  The project file, the mesh, and the model name stay in the window header.  That header is the working folder assumed by this chapter's introduction; it is not a separate section.
+
+Length and time are chosen at the end of the section.  The plugin selects meters and days.  The other choices are the units \mfus\ accepts: feet or centimeters, and seconds, minutes, hours, or years.  The plugin's other values stay in meters and days.  Choosing another unit writes {\sf units of length} and {\sf units of time} and does not convert those numbers.
+
+\input{Units}

@@ -8,8 +8,8 @@ module MUSG_InitialConditions
     ! - Depth-saturation tables
     
     use KindParameters
-    use GeneralRoutines, only: MAX_INST, MAX_STR, Msg, ErrMsg, TmpSTR, FMT_R8, UnitsOfLength, status, LwrCse
-    use GeneralRoutines, only: OpenAscii, FreeUnit
+    use GeneralRoutines, only: MAX_INST, MAX_STR, Msg, ErrMsg, WarnMsg, TmpSTR, FMT_R8, UnitsOfLength, status, LwrCse
+    use GeneralRoutines, only: OpenAscii, FreeUnit, LengthConverter
     use ErrorHandling, only: ERR_INVALID_INPUT, HandleError
     use MUSG_Core, only: ModflowDomain, ModflowProject
     use Materials, only: UnsaturatedFunctionType
@@ -21,31 +21,87 @@ module MUSG_InitialConditions
     public :: GWFInitialHeadEqualsSurfaceElevation, CLNInitialHeadEqualsSurfaceElevation, InitialHeadFunctionOfZtoGWF
     public :: InitialHeadFromDepthSatToGWF, SWFInitialHeadFromTecplotFile
     public :: myMOD  ! Also used in Modflow_USG.f90
+
+    ! Minimum SWF depth when a CSV head is below the bed. Metres; converted
+    ! to the model length unit before it is applied.
+    real(dp), parameter :: SWF_MIN_INITIAL_DEPTH_M = 1.0e-4_dp
     
     contains
     
     !----------------------------------------------------------------------
     subroutine InitialHeadFromCSVFile(FnumMUT,domain)
+        ! One header record, then free-format heads (same layout as *_FinalHeads.csv).
+        ! Several reals may share a line. One value is required per cell.
         implicit none
 
         type(ModflowDomain), intent(inout) :: domain
         
-        integer :: i
+        integer(i4) :: i
+        integer(i4) :: ios, ipos, nRead, nLine
         
         integer(i4), intent(in) :: FnumMUT
         integer(i4) :: FNumRestart
         character(MAX_STR) :: FNameRestart
+        character(2048) :: errmsg
         
         character(4000) :: line
+        character(64) :: tok
+        real(dp) :: value
+        logical :: bad
 
         read(FnumMUT,'(a)') FNameRestart
         call OpenAscii(FNumRestart,FNameRestart)
         call Msg(TRIM(domain.name)//' starting heads from CSV file: '//trim(FNameRestart))
 
-        read(FNumRestart,'(a)',iostat=status) line
+        read(FNumRestart,'(a)',iostat=ios) line
+        if(ios /= 0) then
+            call FreeUnit(FNumRestart)
+            call HandleError(ERR_INVALID_INPUT, 'Missing header line in initial-head CSV '//trim(FNameRestart), 'InitialHeadFromCSVFile')
+        end if
         call Msg(TRIM(domain.name)//' CSV file header: '//trim(line))
         
-        read(FNumRestart,*) (domain%cell(i)%StartingHeads,i=1,domain%nCells)
+        nRead = 0
+        nLine = 1
+        read_head_lines: do
+            if(domain%nCells < 1) exit read_head_lines
+            read(FNumRestart,'(a)',iostat=ios) line
+            if(ios < 0) exit read_head_lines
+            if(ios > 0) then
+                call FreeUnit(FNumRestart)
+                write(errmsg,'(a,i0,a)') 'Read error on initial-head CSV line ', nLine+1, ' of '//trim(FNameRestart)
+                call HandleError(ERR_INVALID_INPUT, trim(errmsg), 'InitialHeadFromCSVFile')
+            end if
+            nLine = nLine + 1
+            if(len_trim(line) == len(line)) then
+                call FreeUnit(FNumRestart)
+                write(errmsg,'(a,i0,a)') 'Initial-head CSV line ', nLine, ' is longer than 4000 characters in '//trim(FNameRestart)
+                call HandleError(ERR_INVALID_INPUT, trim(errmsg), 'InitialHeadFromCSVFile')
+            end if
+
+            ipos = 1
+            do
+                call NextCSVReal(line, ipos, value, bad, tok)
+                if(.not. bad .and. len_trim(tok) == 0) exit
+                if(bad) then
+                    call FreeUnit(FNumRestart)
+                    write(errmsg,'(a,i0,3a)') 'Non-numeric value on initial-head CSV line ', nLine, ' ("', trim(tok), '") in '//trim(FNameRestart)
+                    call HandleError(ERR_INVALID_INPUT, trim(errmsg), 'InitialHeadFromCSVFile')
+                end if
+                nRead = nRead + 1
+                domain%cell(nRead)%StartingHeads = value
+                if(nRead == domain%nCells) exit read_head_lines
+            end do
+        end do read_head_lines
+
+        if(nRead /= domain%nCells) then
+            call FreeUnit(FNumRestart)
+            write(errmsg,'(a,i0,a,i0,a)') trim(domain%name)//' initial-head CSV has ', nRead, &
+                ' values; domain has ', domain%nCells, ' cells ('//trim(FNameRestart)//')'
+            call HandleError(ERR_INVALID_INPUT, trim(errmsg), 'InitialHeadFromCSVFile')
+        end if
+
+        call RaiseSWFHeadBelowBed(domain)
+
         call Msg('First 10 starting heads:')
         do i=1,min(10,domain%nCells)
             write(TmpSTR,'(a,i5,a,'//FMT_R8//')')' Starting head cell ',i,': ',domain%cell(i)%StartingHeads
@@ -55,6 +111,94 @@ module MUSG_InitialConditions
         call FreeUnit(FNumRestart)
                 
     end subroutine InitialHeadFromCSVFile
+
+    !----------------------------------------------------------------------
+    subroutine RaiseSWFHeadBelowBed(domain)
+        ! Depth = head - bed (cell%z). That is Tecplot "SWF Initial Depth"
+        ! and the depth USG starts from (STRT - FELEV). A negative depth
+        ! means the water surface is below the bed. Set the surface to
+        ! bed + 1e-4 m (model length units) so both the package and the
+        ! Tecplot field change. Positive depths are kept. GWF and CLN
+        ! are not modified.
+        implicit none
+        type(ModflowDomain), intent(inout) :: domain
+
+        integer(i4) :: i, nRaised
+        real(dp) :: minDepth, depth
+        real(sp) :: toModel
+        character(16) :: dname
+
+        dname = domain%name
+        call LwrCse(dname)
+        if(trim(dname) /= 'swf') return
+        if(domain%nCells < 1) return
+
+        select case(trim(UnitsOfLength))
+        case ('METERS', 'FEET', 'CENTIMETERS')
+            toModel = LengthConverter(UnitsOfLength, 'METERS')
+        case default
+            toModel = 1.0
+        end select
+        minDepth = SWF_MIN_INITIAL_DEPTH_M * real(toModel, dp)
+
+        nRaised = 0
+        do i = 1, domain%nCells
+            depth = domain%cell(i)%StartingHeads - domain%cell(i)%z
+            if(depth < 0.0_dp) then
+                domain%cell(i)%StartingHeads = domain%cell(i)%z + minDepth
+                nRaised = nRaised + 1
+            end if
+        end do
+
+        if(nRaised > 0) then
+            write(TmpSTR,'(a,i0,a,'//FMT_R8//',3a)') &
+                'SWF initial head from CSV was below the bed in ', nRaised, &
+                ' cells. Those water surfaces were raised so the depth is ', &
+                minDepth, ' ', trim(UnitsOfLength), '.'
+            call WarnMsg(trim(TmpSTR))
+        end if
+    end subroutine RaiseSWFHeadBelowBed
+
+    !----------------------------------------------------------------------
+    subroutine NextCSVReal(line, ipos, value, bad, tok)
+        ! Next free-format real on line. Spaces, tabs, commas, and CR are separators.
+        ! An empty tok and bad=.false. means the rest of the line has no further value.
+        implicit none
+        character(*), intent(in) :: line
+        integer(i4), intent(inout) :: ipos
+        real(dp), intent(out) :: value
+        logical, intent(out) :: bad
+        character(*), intent(out) :: tok
+
+        integer(i4) :: n, i1, ios
+        character(1) :: ch
+
+        bad = .false.
+        tok = ''
+        value = 0.0_dp
+        n = len_trim(line)
+        do while (ipos <= n)
+            ch = line(ipos:ipos)
+            if(ch /= ' ' .and. ch /= ',' .and. ch /= char(9) .and. ch /= char(13)) exit
+            ipos = ipos + 1
+        end do
+        if(ipos > n) return
+
+        i1 = ipos
+        do while (ipos <= n)
+            ch = line(ipos:ipos)
+            if(ch == ' ' .or. ch == ',' .or. ch == char(9) .or. ch == char(13)) exit
+            ipos = ipos + 1
+        end do
+        if(ipos - i1 > len(tok)) then
+            bad = .true.
+            tok = line(i1:i1+len(tok)-1)
+            return
+        end if
+        tok = line(i1:ipos-1)
+        read(tok, *, iostat=ios) value
+        if(ios /= 0) bad = .true.
+    end subroutine NextCSVReal
     
     !----------------------------------------------------------------------
     subroutine GWFInitialHeadFromTecplotFile(FnumMUT,domain)

@@ -24,14 +24,25 @@ def merge_mesh_gridding(
     name: str,
     boundary_spacing_m: float,
     boundary_tolerance_m: float,
-    interior_points: int,
+    target_element_size_m: float,
     smoothing_iterations: int,
     smoothing_tolerance_m: float,
     fixed_points_file: str | None = None,
+    interior_points: int | None = None,
+    swf_stream_cell_m: float | None = None,
+    swf_lake_cell_m: float | None = None,
+    swf_lake_edge_cell_m: float | None = None,
+    swf_dam_cell_m: float | None = None,
+    streams: StreamOptions | None = None,
+    stream_mode: str | None = None,
+    coincident_surface: bool | None = None,
 ) -> MeshSpec:
-    """Build a MeshSpec from gridding UI values, keeping streams / mode / status from ``existing``."""
-    streams = deepcopy(existing.streams) if existing and existing.streams is not None else None
-    stream_mode = existing.stream_mode if existing else "none"
+    """Build a MeshSpec from ground-surface gridding values, keeping unrelated fields from ``existing``."""
+    if streams is not None:
+        stream_opts = deepcopy(streams)
+    else:
+        stream_opts = deepcopy(existing.streams) if existing and existing.streams is not None else None
+    mode = stream_mode if stream_mode is not None else (existing.stream_mode if existing else "none")
     cln = existing.cln_xyz_file if existing else ""
     status = existing.status if existing else "defined"
     created = existing.created if existing else None
@@ -40,22 +51,70 @@ def merge_mesh_gridding(
         if fixed_points_file is not None
         else (existing.fixed_points_file if existing else "")
     )
+    n_interior = (
+        interior_points
+        if interior_points is not None
+        else (existing.interior_points if existing else 5000)
+    )
     kwargs: dict = {
         "name": name or (existing.name if existing else "mesh"),
         "boundary_spacing_m": boundary_spacing_m,
         "boundary_tolerance_m": boundary_tolerance_m,
-        "interior_points": interior_points,
+        "target_element_size_m": target_element_size_m,
+        "interior_points": n_interior,
         "smoothing_iterations": smoothing_iterations,
         "smoothing_tolerance_m": smoothing_tolerance_m,
         "fixed_points_file": fixed,
-        "streams": streams,
-        "stream_mode": stream_mode,
+        "streams": stream_opts,
+        "stream_mode": mode,
         "cln_xyz_file": cln,
+        "swf_dam_cell_m": swf_dam_cell_m if swf_dam_cell_m is not None else (existing.swf_dam_cell_m if existing else 50.0),
+        "swf_lake_cell_m": swf_lake_cell_m if swf_lake_cell_m is not None else (existing.swf_lake_cell_m if existing else 200.0),
+        "swf_lake_edge_cell_m": (
+            swf_lake_edge_cell_m
+            if swf_lake_edge_cell_m is not None
+            else (existing.swf_lake_edge_cell_m if existing else 0.0)
+        ),
+        "swf_stream_cell_m": (
+            swf_stream_cell_m
+            if swf_stream_cell_m is not None
+            else (existing.swf_stream_cell_m if existing else 200.0)
+        ),
+        "coincident_surface": (
+            coincident_surface
+            if coincident_surface is not None
+            else (existing.coincident_surface if existing else False)
+        ),
         "status": status,
     }
     if created is not None:
         kwargs["created"] = created
     return MeshSpec(**kwargs)
+
+
+def merge_swf_refine(
+    existing: MeshSpec,
+    *,
+    swf_stream_cell_m: float,
+    swf_lake_cell_m: float,
+    swf_dam_cell_m: float,
+    swf_lake_edge_cell_m: float | None = None,
+    streams: StreamOptions | None = None,
+    stream_mode: str | None = None,
+) -> MeshSpec:
+    """Update SWF cell sizes (and optional stream options) on an existing mesh."""
+    kwargs: dict = {
+        "swf_stream_cell_m": swf_stream_cell_m,
+        "swf_lake_cell_m": swf_lake_cell_m,
+        "swf_dam_cell_m": swf_dam_cell_m,
+    }
+    if swf_lake_edge_cell_m is not None:
+        kwargs["swf_lake_edge_cell_m"] = swf_lake_edge_cell_m
+    if streams is not None:
+        kwargs["streams"] = deepcopy(streams)
+    if stream_mode is not None:
+        kwargs["stream_mode"] = stream_mode
+    return replace(existing, **kwargs)
 
 
 def merge_mesh_streams(
@@ -76,9 +135,11 @@ def merge_model_settings(
     include_cln: bool,
     include_stream_nchos: bool,
     climate: str,
+    recharge_mm_per_yr: float,
     lake_level_obs: bool,
     flow_control_structures: bool,
     initial_heads: str,
+    restart_source: str = "",
     status: str | None = None,
 ) -> ModelSpec:
     """Build a ModelSpec from Build MUT UI values, keeping status/created when appropriate."""
@@ -89,9 +150,11 @@ def merge_model_settings(
         "include_cln": include_cln,
         "include_stream_nchos": include_stream_nchos,
         "climate": climate,
+        "recharge_mm_per_yr": recharge_mm_per_yr,
         "lake_level_obs": lake_level_obs,
         "flow_control_structures": flow_control_structures,
         "initial_heads": initial_heads,
+        "restart_source": restart_source,
         "status": status if status is not None else (existing.status if existing else "defined"),
     }
     if existing is not None:

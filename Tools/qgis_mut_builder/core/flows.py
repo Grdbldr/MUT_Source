@@ -488,6 +488,54 @@ def load_flows(project) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+# Model time unit is days. A year of 365.25 d converts a constant m/d rate to mm/yr.
+_SECONDS_PER_DAY = 86400.0
+DAYS_PER_YEAR = 365.25
+
+
+def downstream_gauge(flows: dict | None) -> dict | None:
+    """Gauge with the largest positive long-term mean discharge, or ``None``."""
+    if not flows:
+        return None
+    best: dict | None = None
+    best_q = 0.0
+    for gauge in flows.get("gauges") or []:
+        if not isinstance(gauge, dict):
+            continue
+        lta = gauge.get("lta") or {}
+        try:
+            q = float(lta.get("mean_m3s"))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(q) or q <= 0.0:
+            continue
+        if best is None or q > best_q:
+            best = gauge
+            best_q = q
+    return best
+
+
+def gauge_recharge_m_per_d(q_m3s: float, area_m2: float) -> float:
+    """Uniform recharge (m/d) = mean discharge (m3/s) * 86400 / domain area (m2)."""
+    area = float(area_m2)
+    q = float(q_m3s)
+    if not math.isfinite(area) or area <= 0.0:
+        raise ValueError("Domain area must be positive")
+    if not math.isfinite(q) or q <= 0.0:
+        raise ValueError("Gauge discharge must be positive")
+    return q * _SECONDS_PER_DAY / area
+
+
+def m_per_d_to_mm_per_yr(rate_m_per_d: float) -> float:
+    """Convert a constant recharge from m/d to mm/yr (365.25 d/yr)."""
+    return float(rate_m_per_d) * 1000.0 * DAYS_PER_YEAR
+
+
+def mm_per_yr_to_m_per_d(rate_mm_per_yr: float) -> float:
+    """Convert a constant recharge from mm/yr to m/d (365.25 d/yr)."""
+    return float(rate_mm_per_yr) / (1000.0 * DAYS_PER_YEAR)
+
+
 def retrieve_flows(
     project,
     log: Callable[[str], None] = print,

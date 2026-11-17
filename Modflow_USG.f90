@@ -20,6 +20,7 @@ module MUSG !
     use CLNIntersection
     use MUSG_DomainCache
     use MUSG_Mesh, only: BuildModflowCLNDomain, BuildModflowGWFDomain, BuildModflowSWFDomain, TemplateBuild
+    use MUSG_SWFGWFConnection, only: BuildSWFGWFConnections
     use ErrorHandling, only: ERR_INVALID_INPUT, ERR_FILE_IO, ERR_LOGIC, ERR_MATH, HandleError
     implicit none
     
@@ -68,9 +69,8 @@ module MUSG !
     character(MAX_INST) :: QuadtreeMeshFromGWV_CMD =   '2d quadtree mesh from groundwater vistas'
     character(MAX_INST) :: GenerateUniformRectangles_CMD  =   'generate uniform rectangles'
     character(MAX_INST) :: GenerateVariableRectangles_CMD  =   'generate variable rectangles'
-    character(MAX_INST) :: ReadMesh_CMD  =   'read mesh'
-! There are many other possible 2d mesh definition options e.g.
-    !character(MAX_INST), parameter :: g_rects_i           =   'generate rectangles interactive' 
+    character(MAX_INST) :: GenerateRectanglesInteractive_CMD = 'generate rectangles interactive'
+    character(MAX_INST) :: ReadMesh_CMD  =   'read mesh' 
     
     character(MAX_INST) :: GenerateSWFDomain_CMD		=   'generate swf domain'
 
@@ -498,7 +498,7 @@ module MUSG !
                     
                    
                     if(Modflow%SWF%nCells >0) then
-                        call WriteSWFFiles(Modflow)
+                        call WriteSWFFiles(Modflow, TMPLT)
                         call SWFToTecplot(Modflow)
                         call ModflowDomainScatterToTecplot(Modflow,Modflow.SWF)                
                     end if
@@ -582,7 +582,8 @@ module MUSG !
             else if(index(instruction, ReadMesh_CMD) /= 0 .or. &
                     index(instruction, MeshFromGb_CMD) /= 0 .or. &
                     index(instruction, GenerateUniformRectangles_CMD) /= 0 .or. &
-                    index(instruction, GenerateVariableRectangles_CMD) /= 0) then
+                    index(instruction, GenerateVariableRectangles_CMD) /= 0 .or. &
+                    index(instruction, GenerateRectanglesInteractive_CMD) /= 0) then
                 call HandleMeshGenerationInstruction(instruction, FNumMUT, TMPLT, Modflow, JustBuilt)
                 ! TemplateBuild is called after mesh generation to determine cell connections
                 call TemplateBuild(Modflow,TMPLT)
@@ -2297,7 +2298,10 @@ module MUSG !
         ilyr(:) = 0
         zi(:) = 0.0d0
 
-        if(.not. allocated(top_elev)) then  ! could have been allocated if SWF GWFDomain defined
+        if (allocated(top_elev)) then
+            if (size(top_elev) < TMPLT%nNodes) deallocate(top_elev)
+        end if
+        if(.not. allocated(top_elev)) then  ! could have been allocated if SWF domain defined
             allocate(base_elev(TMPLT%nNodes),top_elev(TMPLT%nNodes),stat=ialloc)
         else
             allocate(base_elev(TMPLT%nNodes),stat=ialloc)
@@ -2517,43 +2521,24 @@ module MUSG !
     !----------------------------------------------------------------------
     subroutine GenerateSWFDomain(FNumMUT,TMPLT,SWFDomain)
 	    ! Given the 2D TMPLT mesh this subroutine: 
-        !   - defines the 2D SWFDomain mesh 
-        !   - inherits face neighbour information from TMPLT
+        !   - defines the 2D SWFDomain mesh (the template, or a Grid Builder mesh of its own)
+        !   - inherits face neighbour information from that mesh
 
         implicit none
         integer(i4) :: FNumMUT
         type (mesh) TMPLT
         type (ModflowDomain) SWFDomain
 
-        
         character(MAX_INST) :: instruction
-        character(MAX_INST) :: top_elevation_cmd			    =   'top elevation'
-    
+        character(MAX_INST) :: top_elevation_cmd = 'top elevation'
+        character(MAX_INST) :: swf_mesh_cmd = 'swf mesh from gb'
+        type(mesh) :: swf_plan
+        logical :: mesh_ready
         integer(i4) :: j
-        
-        continue
 
-        
-        ! Option exists to search GB .grd for string "T  ! treat as rectangles" then set up as 4-node rectangular elements 
+        mesh_ready = .false.
 
-        ! Copy the template mesh to the Modflow SWF data mesh
-        SWFDomain.mesh=TMPLT
-        SWFDomain.name='SWFDomain'
-        SWFDomain.meshtype='UNSTRUCTURED'
-        
-        if(.not. NodalControlVolume) then
-            call CellGeometry_MeshCentred(SWFDomain) ! calculate ConnectionLength and PerpendicularArea for mesh-centred case
-        else
-            call IaJa_CellGeometry_NodeCentred(SWFDomain) ! Convert mesh-centred TMPLT cell connection data to node-centred
-        endif
-        
-
-
-        ! Define elevation (z coordinate) of SWF SWFDomain
-        allocate(top_elev(TMPLT%nNodes),stat=ialloc)
-        call AllocChk(ialloc,'Template top elevation arrays')
-
-	    ! Process slice to layer instructions
+        ! swf mesh from gb must be read before top elevation so the node count matches the elevation list.
         read_slice2lyr: do
             read(FNumMUT,'(a60)',iostat=status) instruction
             if(status /= 0) exit
@@ -2567,26 +2552,79 @@ module MUSG !
                 call Msg('')
                 call Msg(instruction)
             end if
-                
 
-            if(index(instruction, top_elevation_cmd)  /= 0) then
-                call top_elevation(FNumMUT,TMPLT)
-			    do j=1,TMPLT%nNodes
-				    SWFDomain%node(j)%z=top_elev(j)
-			    end do
+            if(index(instruction, swf_mesh_cmd) /= 0) then
+                if(mesh_ready) then
+                    call HandleError(ERR_INVALID_INPUT, &
+                        'swf mesh from gb must come before top elevation', 'GenerateSWFDomain')
+                end if
+                call ReadGridBuilderMesh(FNumMUT, swf_plan)
+                call BuildFaceTopologyFrommesh(swf_plan)
+                call FlagOuterBoundaryNodes(swf_plan)
+                call BuildMeshCentredIaJa(swf_plan)
+                SWFDomain.mesh = swf_plan
+                SWFDomain%name = 'SWFDomain'
+                SWFDomain%meshtype = 'UNSTRUCTURED'
+                if(.not. NodalControlVolume) then
+                    call CellGeometry_MeshCentred(SWFDomain)
+                else
+                    call IaJa_CellGeometry_NodeCentred(SWFDomain)
+                end if
+                if(allocated(top_elev)) deallocate(top_elev)
+                allocate(top_elev(SWFDomain%nNodes), stat=ialloc)
+                call AllocChk(ialloc, 'SWF top elevation array')
+                top_elev(:) = 0.0d0
+                mesh_ready = .true.
 
+            else if(index(instruction, top_elevation_cmd) /= 0) then
+                if(.not. mesh_ready) then
+                    call InstallSWFTemplateMesh(TMPLT, SWFDomain)
+                    mesh_ready = .true.
+                end if
+                call top_elevation(FNumMUT, SWFDomain%mesh)
+                do j = 1, SWFDomain%nNodes
+                    SWFDomain%node(j)%z = top_elev(j)
+                end do
 
             else
-			    call HandleError(ERR_INVALID_INPUT, 'Unrecognized instruction: generate swf domain', 'BuildModflowUSG')
+                call HandleError(ERR_INVALID_INPUT, 'Unrecognized instruction: generate swf domain', 'BuildModflowUSG')
             end if
 
         end do read_slice2lyr
-        
+
+        if(.not. mesh_ready) then
+            call InstallSWFTemplateMesh(TMPLT, SWFDomain)
+        end if
+
         SWFDomain.nLayers=1
-        
         SWFDomain.IsDefined=.true.
-        
+
     end subroutine GenerateSWFDomain
+
+    !----------------------------------------------------------------------
+    subroutine InstallSWFTemplateMesh(TMPLT, SWFDomain)
+        ! SWF plan mesh is the GWF template (one cell index shared with the top GWF layer).
+        implicit none
+        type(mesh), intent(in) :: TMPLT
+        type(ModflowDomain), intent(inout) :: SWFDomain
+
+        SWFDomain.mesh = TMPLT
+        SWFDomain%name = 'SWFDomain'
+        SWFDomain%meshtype = 'UNSTRUCTURED'
+        if(.not. NodalControlVolume) then
+            call CellGeometry_MeshCentred(SWFDomain)
+        else
+            call IaJa_CellGeometry_NodeCentred(SWFDomain)
+        end if
+        if(allocated(top_elev)) then
+            if(size(top_elev) /= SWFDomain%nNodes) deallocate(top_elev)
+        end if
+        if(.not. allocated(top_elev)) then
+            allocate(top_elev(SWFDomain%nNodes), stat=ialloc)
+            call AllocChk(ialloc, 'Template top elevation arrays')
+        end if
+        top_elev(:) = 0.0d0
+    end subroutine InstallSWFTemplateMesh
     
     !-------------------------------------------------------------
     !----------------------------------------------------------------------
@@ -4894,6 +4932,9 @@ module MUSG !
 	    !real(dp) :: x_tmp, y_tmp
 	    real(dp) :: del, del2
 	    real(dp) :: rseg, rcut
+        ! Unit-interval tolerance. UTM coordinates make rseg miss [0,1] by ~1e-11
+        ! when the incenter segment still crosses the shared face (rcut ~ 0.5).
+        real(dp), parameter :: intersect_tol = 1.0d-6
         
         ! For calculating xSide, ySide as triangle inner circle tangent
         integer(i4) :: j1, j2
@@ -4939,11 +4980,32 @@ module MUSG !
 			    if (abs(del).gt.0.0 .and. abs(del2).gt.0.0) then
 				    rseg=1.-((yc2-yc1)*(xc2-xs2)-(xc2-xc1)*(yc2-ys2))/del
 				    rcut=1.-((ys2-ys1)*(xs2-xc2)-(xs2-xs1)*(ys2-yc2))/del2
-				    if (rseg.ge.0.0  .AND. rseg.le.1.0 .AND. rcut.ge.0.0 .AND. rcut.le.1.0)    then
-					    domain%element(i)%xSide(domain%ThroughFace(j,i))=xs1*(1.0-rseg)+xs2*rseg
-					    domain%element(i)%ySide(domain%ThroughFace(j,i))=ys1*(1.0-rseg)+ys2*rseg
+				    if (rseg.ge.-intersect_tol .AND. rseg.le.1.0d0+intersect_tol .AND. &
+                        rcut.ge.-intersect_tol .AND. rcut.le.1.0d0+intersect_tol) then
+                        ! Keep the contact on the incenter segment. In-range values are unchanged.
+                        if (rseg.lt.0.0d0) rseg=0.0d0
+                        if (rseg.gt.1.0d0) rseg=1.0d0
+					    domain%element(i)%xSide(domain%ThroughFace(j,i))=xs1*(1.0d0-rseg)+xs2*rseg
+					    domain%element(i)%ySide(domain%ThroughFace(j,i))=ys1*(1.0d0-rseg)+ys2*rseg
                     else
-                        call HandleError(ERR_MATH, 'Lines do not intersect', 'set_connection_geometry')
+                        ! Overlapping / same-side neighbours or non-manifold edges leave
+                        ! both incenters on one side of the shared face so the segment
+                        ! joining them never crosses that face.
+                        write(TmpSTR,'(a,i0,a,i0,a,i0,a,1pg14.7,a,1pg14.7)') &
+                            'Lines do not intersect: element ',i, &
+                            ' face ',domain%ThroughFace(j,i), &
+                            ' neighbour ',domain%Connectionlist(j,i), &
+                            ' rseg=',rseg,' rcut=',rcut
+                        call Msg(trim(TmpSTR))
+                        write(TmpSTR,'(a,1pg14.7,1x,1pg14.7,a,1pg14.7,1x,1pg14.7,a)') &
+                            '  face endpoints (',xc1,yc1,') (',xc2,yc2,')'
+                        call Msg(trim(TmpSTR))
+                        write(TmpSTR,'(a,1pg14.7,1x,1pg14.7,a,1pg14.7,1x,1pg14.7,a)') &
+                            '  circle centres (',xs1,ys1,') (',xs2,ys2,')'
+                        call Msg(trim(TmpSTR))
+                        call HandleError(ERR_MATH, &
+                            'Lines do not intersect (overlapping or non-manifold triangles)', &
+                            'set_connection_geometry')
                     end if
                 end if
 
@@ -6366,11 +6428,12 @@ module MUSG !
     end subroutine WriteGWFFiles
     
     !-------------------------------------------------------------
-    subroutine WriteSWFFiles(Modflow)
+    subroutine WriteSWFFiles(Modflow, TMPLT)
         implicit none
         type (ModflowProject) Modflow
+        type (mesh) TMPLT
 
-        integer(i4) :: i, j, k, iz
+        integer(i4) :: i, j, k, iz, nSWFGWC_out, iSWF
         integer(i4) :: nconn, nOther, p, q, selfPos
         integer(i4) :: connID(MAX_CNCTS), connIDOther(MAX_CNCTS)
         real(sp) :: connLen(MAX_CNCTS), connLenOther(MAX_CNCTS)
@@ -6390,10 +6453,14 @@ module MUSG !
             call HandleError(ERR_INVALID_INPUT, trim(TmpSTR), 'WriteSWFFiles')
         end if
         
+        call BuildSWFGWFConnections(Modflow, TMPLT)
+        nSWFGWC_out = Modflow%SWF%nCells
+        if (.not. Modflow%SWF%SWFGW_Matched) nSWFGWC_out = Modflow%SWF%nSWFGWC
+
         write(Modflow.iSWF,'(a)') '#1. NSWFNDS  NJA_SWF  NSWFGWC   NSWFTYP  ISWFCB  ISWFHD   ISWFDD    ISWFIB'
         write(Modflow.iSWF,'(10i9)') Modflow%SWF%nCells, & ! NSWFNDS 
             Modflow%SWF%njag, & ! NJA_SWF
-            Modflow%SWF%nCells, & ! NSWFGWC, assume for now all swf cells are connected to underlying gwf
+            nSWFGWC_out, & ! NSWFGWC
             Modflow%SWF%nZones, & ! NSWFTYP
             Modflow%SWF%iCBB, & ! ISWFCB
             Modflow%SWF%iHDS, & ! ISWFHD
@@ -6447,9 +6514,17 @@ module MUSG !
         end do
 
         write(Modflow.iSWF,'(a)') '#    IFNO   IFGWNO       IFCON                 SGCL          SGCAREA       ISGWADI'
-        do i=1,Modflow%SWF%nCells
-            write(Modflow.iSWF,'(2i9,3x,i9,'//FMT_R4//','//FMT_R8//',i9)') i, i, 1, Modflow%SWF%cell(i)%Sgcl, Modflow%SWF%Cell(i)%xyArea, 0
-        end do
+        if (Modflow%SWF%SWFGW_Matched) then
+            do i=1,Modflow%SWF%nCells
+                write(Modflow.iSWF,'(2i9,3x,i9,'//FMT_R4//','//FMT_R8//',i9)') i, i, 1, Modflow%SWF%cell(i)%Sgcl, Modflow%SWF%Cell(i)%xyArea, 0
+            end do
+        else
+            do i=1,Modflow%SWF%nSWFGWC
+                iSWF = Modflow%SWF%SWFGW_IFNO(i)
+                write(Modflow.iSWF,'(2i9,3x,i9,'//FMT_R4//','//FMT_R8//',i9)') iSWF, Modflow%SWF%SWFGW_IGWF(i), 1, &
+                    Modflow%SWF%cell(iSWF)%Sgcl, Modflow%SWF%SWFGW_AREA(i), 0
+            end do
+        end if
 
         write(Modflow.iSWF,'(a)') '# ISWFTYP               SMANN                SWFH1                SWFH2               SOBST               SDEPR'
         do i=1,Modflow%SWF%nZones
@@ -6584,7 +6659,7 @@ module MUSG !
                 write(Modflow.iSWF_GSF,'(12i10)') i,Modflow%SWF%nNodesPerElement,(Modflow%SWF%idNode(j,i),j=1,Modflow%SWF%nNodesPerElement)
             end do
             do i=1,Modflow%SWF%nCells
-                write(Modflow.iSWF_GSF,'(i10,3('//FMT_R4//'),i10)') i,Modflow%GWF%cell(i)%x,Modflow%GWF%cell(i)%y,Modflow%GWF%cell(i)%z,Modflow%GWF%cell(i)%iLayer
+                write(Modflow.iSWF_GSF,'(i10,3('//FMT_R4//'),i10)') i,Modflow%SWF%cell(i)%x,Modflow%SWF%cell(i)%y,Modflow%SWF%cell(i)%z,Modflow%SWF%cell(i)%iLayer
             end do
 
         else 

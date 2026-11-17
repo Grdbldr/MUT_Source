@@ -2,7 +2,8 @@
 
 Writes ``SWF_FlowControlStructures.instructions`` for MUT ``swf drain return``:
 upstream = deepest bathymetry cell of the dam's lake; downstream = first stream
-vertex outside that lake; crest = published target then DEM lake level.
+vertex outside that lake; crest = the inventory control stage when present, else
+published target then DEM lake level. The crest is that operating stage, not the invert.
 """
 
 from __future__ import annotations
@@ -39,10 +40,31 @@ class FlowControlStructure:
     z_down: float
     conductance: float = DEFAULT_CONDUCTANCE
     rfprop: float = RFPROP
+    invert_m: float | None = None
+    invert_source: str = ""
+    crest_xy: tuple[tuple[float, float], ...] = ()
+
+
+def _finite(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(number):
+        return None
+    return number
 
 
 def crest_elevation(dam: dict) -> tuple[float, str] | None:
-    """Crest from target then DEM. Returns ``(elevation_m, source_label)`` or None."""
+    """Crest from the inventory control stage, else published target, else DEM.
+
+    Returns ``(elevation_m, source_label)`` or None. The invert is not used as the crest.
+    """
+    control = _finite(dam.get("control_m"))
+    if control is not None:
+        return control, str(dam.get("control_source") or "control_m")
     target = dam.get("target") or {}
     if isinstance(target, dict):
         for key, label in (
@@ -82,8 +104,57 @@ def crest_elevation(dam: dict) -> tuple[float, str] | None:
     return None
 
 
-def load_matched_dams(sources_json: Path) -> list[dict]:
-    """Matched dams from regional ``sources.json`` stats (``lake`` non-empty)."""
+def _inventory_beside(sources_json: Path) -> Path:
+    """``1_data/dams/control_structures.geojson`` when ``sources_json`` is ``1_data/surfaces/sources.json``."""
+    return sources_json.parent.parent / "dams" / "control_structures.geojson"
+
+
+def _matched(rows: list) -> list[dict]:
+    out: list[dict] = []
+    for dam in rows or []:
+        if not isinstance(dam, dict):
+            continue
+        if str(dam.get("lake") or "").strip():
+            out.append(dam)
+    return out
+
+
+def _json_field(value):
+    """Parse a property that was stored as a JSON string for the GeoJSON driver."""
+    if isinstance(value, str) and value[:1] in "{[":
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _dams_from_geojson(path: Path) -> list[dict]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    rows = []
+    for feat in data.get("features") or []:
+        props = feat.get("properties")
+        if not isinstance(props, dict):
+            continue
+        props = dict(props)
+        for key in ("levels", "target"):
+            if key in props:
+                props[key] = _json_field(props[key])
+        rows.append(props)
+    return rows
+
+
+def load_matched_dams(sources_json: Path, inventory: Path | None = None) -> list[dict]:
+    """Matched dams (``lake`` non-empty).
+
+    Uses ``control_structures.geojson`` when that inventory exists and has a matched structure,
+    otherwise the regional ``sources.json`` stats.
+    """
+    inv = inventory if inventory is not None else _inventory_beside(sources_json)
+    if inv.is_file():
+        matched = _matched(_dams_from_geojson(inv))
+        if matched:
+            return matched
     if not sources_json.is_file():
         return []
     data = json.loads(sources_json.read_text(encoding="utf-8"))
@@ -92,14 +163,7 @@ def load_matched_dams(sources_json: Path) -> list[dict]:
     dams = dams_block.get("dams") if isinstance(dams_block, dict) else None
     if dams is None and isinstance(data.get("dams"), list):
         dams = data["dams"]
-    out: list[dict] = []
-    for d in dams or []:
-        if not isinstance(d, dict):
-            continue
-        lake = str(d.get("lake") or "").strip()
-        if lake:
-            out.append(d)
-    return out
+    return _matched(dams)
 
 
 def instructions_text(structures: list[FlowControlStructure]) -> str:
@@ -110,11 +174,18 @@ def instructions_text(structures: list[FlowControlStructure]) -> str:
         "swf",
     ]
     for s in structures:
+        note = f"! Dam: {s.dam_name}  lake={s.lake_name}  crest={s.crest_m:.3f}  ({s.crest_source})"
+        if s.invert_m is not None and np.isfinite(s.invert_m):
+            origin = f" ({s.invert_source})" if s.invert_source else ""
+            note += f"  invert={s.invert_m:.3f}{origin}"
+        choose = list(s.crest_xy) if s.crest_xy else [(s.x_up, s.y_up)]
+        lines += [note, "clear chosen cells"]
+        for x_up, y_up in choose:
+            lines += [
+                "choose cell at xyz",
+                f"  {x_up:.6f} {y_up:.6f} {s.z_up:.6f}",
+            ]
         lines += [
-            f"! Dam: {s.dam_name}  lake={s.lake_name}  crest={s.crest_m:.3f}  ({s.crest_source})",
-            "clear chosen cells",
-            "choose cell at xyz",
-            f"  {s.x_up:.6f} {s.y_up:.6f} {s.z_up:.6f}",
             "swf drain return",
             f"  {s.crest_m:.6f}",
             f"  {s.conductance:.6g}",
@@ -288,7 +359,7 @@ def find_flow_control_structures(
 
     dams = load_matched_dams(sources_json)
     if not dams:
-        warnings.append("Flow control structures: no matched dams in sources.json")
+        warnings.append("Flow control structures: no matched dams in the control-structure inventory or sources.json")
         return [], warnings
     if not lakes_path.is_file():
         warnings.append(f"Flow control structures skipped: missing {lakes_path.name}")
@@ -324,6 +395,9 @@ def find_flow_control_structures(
     # Label all lakes (including unnamed) so osm_id matches still get a deepest cell
     labels = _label_lakes(lakes, grid)
     to_grid = _transform_wgs84_to(grid.epsg)
+    from .swf_refine import load_dam_crests
+
+    crests = load_dam_crests(project, spec)
 
     structures: list[FlowControlStructure] = []
     for dam in dams:
@@ -366,6 +440,8 @@ def find_flow_control_structures(
             continue
 
         lake_label = str(props.get("name") or dam.get("lake") or "").strip() or "(unnamed)"
+        invert = _finite(dam.get("invert_m"))
+        crest_pts = crests.get(name) or crests.get(name.casefold()) or []
         structures.append(
             FlowControlStructure(
                 dam_name=name,
@@ -378,6 +454,9 @@ def find_flow_control_structures(
                 x_down=x_down,
                 y_down=y_down,
                 z_down=wl,
+                invert_m=invert,
+                invert_source=str(dam.get("invert_source") or "") if invert is not None else "",
+                crest_xy=tuple((float(x), float(y)) for x, y in crest_pts),
             )
         )
 

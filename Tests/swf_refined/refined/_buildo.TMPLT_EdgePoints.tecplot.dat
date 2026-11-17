@@ -1,0 +1,9 @@
+Title = "TMPLT "
+variables="X","Y"
+ZONE i=       6, t="TMPLT Edge Points", datapacking=point
+   0.00000        0.00000    
+   0.00000        0.00000    
+   0.00000        0.00000    
+   0.00000        0.00000    
+   0.00000        0.00000    
+   0.00000        0.00000    

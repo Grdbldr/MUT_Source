@@ -16,8 +16,10 @@ FOCUS_MODES = ("rectangle", "digitized", "file", "feature_watershed", "feature")
 DELINEATIONS = ("none", "regional_dem", "global_watersheds")
 STREAM_SOURCES = ("auto", "ohn", "nhdplus", "osm", "dem")
 STREAM_MODES = ("none", "cln", "embedded", "mapped")
-CLIMATE_MODES = ("none", "average", "transient")
-INITIAL_HEAD_MODES = ("hydro", "surface")
+CLIMATE_MODES = ("gauge", "average", "transient", "specified", "none")
+INITIAL_HEAD_MODES = ("hydro", "surface", "restart")
+LENGTH_UNITS = ("meters", "feet", "centimeters")
+TIME_UNITS = ("seconds", "minutes", "hours", "days", "years")
 LEGACY_KEYS = ("site_buffer_km",)
 LEGACY_OPTIONS = ("blend_width_m",)
 
@@ -90,7 +92,7 @@ class FocusArea:
 
 @dataclass
 class StreamOptions:
-    """Fixed mesh nodes along ranked rivers and streams (level 1 = main river, 2 = its tributaries, ...)."""
+    """Ranked rivers and streams for embedding or mapping (level 1 = main river, 2 = its tributaries, ...)."""
 
     source: str = "auto"
     levels: int = 2
@@ -109,23 +111,29 @@ class StreamOptions:
             raise ValueError("Stream minimum length and spacing must not be negative; DEM threshold must be positive")
 
 
-SMOOTHING_MAX_CAP = 10
+SMOOTHING_MAX_CAP = 100
 
 
 @dataclass
 class MeshSpec:
-    """A 2D Delaunay triangle mesh of the regional model area (boundary and user points fixed, interior free)."""
+    """A 2D Delaunay triangle mesh (boundary and user points fixed; interior and non-boundary stream nodes free)."""
 
     name: str
     boundary_spacing_m: float = 300.0
-    interior_points: int = 5000
+    target_element_size_m: float = 500.0  # hexagonal lattice spacing; 0 = derive from interior_points (legacy)
+    interior_points: int = 5000  # legacy YAML / estimated count; not the primary UI control
     fixed_points_file: str = ""
-    smoothing_iterations: int = 10  # max Laplacian passes (1..10); stop earlier if tolerance met
+    smoothing_iterations: int = 10  # max Laplacian passes (1..100); stop earlier if tolerance met
     smoothing_tolerance_m: float = 0.01  # stop when largest free-node move is below this (metres)
     boundary_tolerance_m: float = 0.0
     streams: StreamOptions | None = None
     stream_mode: str = "none"
     cln_xyz_file: str = ""
+    swf_dam_cell_m: float = 50.0
+    swf_lake_cell_m: float = 200.0
+    swf_lake_edge_cell_m: float = 0.0  # 0 = shoreline uses the lake interior size
+    swf_stream_cell_m: float = 200.0
+    coincident_surface: bool = False  # True: GWF and SWF share this mesh (no separate _swf grid)
     status: str = "defined"
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
@@ -138,12 +146,20 @@ class MeshSpec:
             raise ValueError("Mesh boundary point spacing must be positive")
         if self.boundary_tolerance_m < 0:
             raise ValueError("Mesh boundary simplification tolerance must not be negative")
+        if self.target_element_size_m < 0:
+            raise ValueError("Mesh target element size must not be negative")
+        if self.target_element_size_m == 0.0 and self.interior_points < 1:
+            raise ValueError("Mesh interior point count must be at least 1 when target element size is 0")
         if self.interior_points < 1:
-            raise ValueError("Mesh interior point count must be at least 1")
+            self.interior_points = 1
+        if self.swf_dam_cell_m <= 0 or self.swf_lake_cell_m <= 0 or self.swf_stream_cell_m <= 0:
+            raise ValueError("SWF dam, lake and stream cell sizes must be positive")
+        if self.swf_lake_edge_cell_m < 0:
+            raise ValueError("Lake-edge cell size must not be negative")
         if self.smoothing_tolerance_m <= 0:
             raise ValueError("Mesh smoothing tolerance must be positive")
-        # Clamp to 1..SMOOTHING_MAX_CAP. Legacy YAML leftovers (0 or 1) are bumped to the
-        # default max in Project.from_dict so intentional UI values below 10 still work.
+        # Clamp to 1..SMOOTHING_MAX_CAP. Legacy YAML leftovers below the old default of 10
+        # are bumped to 10 in Project.from_dict; a saved count up to the cap is kept.
         self.smoothing_iterations = min(SMOOTHING_MAX_CAP, max(1, int(self.smoothing_iterations)))
 
     @property
@@ -160,16 +176,20 @@ class ModelSpec:
     include_swf: bool = True
     include_cln: bool = True
     include_stream_nchos: bool = True
-    climate: str = "average"
+    climate: str = "gauge"
+    recharge_mm_per_yr: float = 0.0
     lake_level_obs: bool = True
     flow_control_structures: bool = False
     initial_heads: str = "hydro"
+    restart_source: str = ""
     status: str = "defined"
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
     def __post_init__(self) -> None:
         if self.climate not in CLIMATE_MODES:
             raise ValueError(f"Model climate must be one of {CLIMATE_MODES}")
+        if self.recharge_mm_per_yr < 0:
+            raise ValueError("Recharge rate must not be negative")
         if self.initial_heads not in INITIAL_HEAD_MODES:
             raise ValueError(f"Model initial_heads must be one of {INITIAL_HEAD_MODES}")
 
@@ -185,6 +205,8 @@ class Project:
     lon: float
     output_folder: str
     description: str = ""
+    length_units: str = "meters"
+    time_units: str = "days"
     data_folder: str = ""
     regional_buffer_km: float = 20.0
     epsg: int = 0
@@ -210,6 +232,10 @@ class Project:
             raise ValueError(f"boundary_mode must be one of {BOUNDARY_MODES}")
         if self.boundary_margin_km < 0:
             raise ValueError("Boundary margin must not be negative")
+        if self.length_units not in LENGTH_UNITS:
+            raise ValueError(f"length_units must be one of {LENGTH_UNITS}")
+        if self.time_units not in TIME_UNITS:
+            raise ValueError(f"time_units must be one of {TIME_UNITS}")
         if not self.epsg:
             self.epsg = utm_epsg(self.lat, self.lon)
 
@@ -316,6 +342,8 @@ class Project:
         ordered = {
             "name": data.pop("name"),
             "description": data.pop("description"),
+            "length_units": data.pop("length_units"),
+            "time_units": data.pop("time_units"),
             "site": {"lat": data.pop("lat"), "lon": data.pop("lon")},
             "crs": f"EPSG:{data.pop('epsg')}",
         }
@@ -343,10 +371,14 @@ class Project:
         meshes = []
         for raw in data.get("meshes") or []:
             m = {k: v for k, v in raw.items() if k in mesh_fields}
-            # Legacy project.yaml often stored 0/1 from the old fixed-pass UI; bump to default max.
-            n = int(m.get("smoothing_iterations", SMOOTHING_MAX_CAP) or 0)
-            if n < SMOOTHING_MAX_CAP:
-                m["smoothing_iterations"] = SMOOTHING_MAX_CAP
+            # Legacy project.yaml often stored 0/1 (anything under the old cap of 10).
+            # Bump those to the default of 10. Counts up to SMOOTHING_MAX_CAP are kept.
+            n = int(m.get("smoothing_iterations", 10) or 0)
+            if n < 10:
+                m["smoothing_iterations"] = 10
+            # Old YAML used interior_points only; 0 target size means derive h from that count at build.
+            if "target_element_size_m" not in raw and "interior_points" in raw:
+                m["target_element_size_m"] = 0.0
             meshes.append(MeshSpec(**m))
         data["meshes"] = meshes
         model_fields = set(ModelSpec.__dataclass_fields__)

@@ -74,26 +74,26 @@ Documentation for an instruction ends with a bold lower corner line:
 
   \includegraphics[width=0.3\textwidth]{EndInstruction}
 
-Here is an example of an instruction which requires two lines of input, with each line requiring two input variables:
+Here is an example of an instruction which requires two lines of input, with each line requiring three input variables:
 
 \ins{generate uniform rectangles}
     {\index{generate uniform rectangles}
     \squish
     \begin{enumerate}
-    \item \rnum{LengthX}[$L$], \inum{nRectX}  Domain length and number of rectangles in the $x$-direction
-    \item \rnum{LengthY}[$L$], \inum{nRectY}  Domain length and number of rectangles in the $y$-direction
+    \item \rnum{LengthX}[$L$], \inum{nRectX}, \rnum{xOffset}[$L$]  Domain length, number of rectangles, and origin in the $x$-direction
+    \item \rnum{LengthY}[$L$], \inum{nRectY}, \rnum{yOffset}[$L$]  Domain length, number of rectangles, and origin in the $y$-direction
     \end{enumerate}
     }
 
-In this case the first line of input consists of the real variable \rnum{LengthX} of dimension length [$L$], and a second integer variable \inum{nRectX} which is dimensionless.  A second line of input requires similar variables but for the $y$-direction.
+In this case the first line of input consists of the real variable \rnum{LengthX} of dimension length [$L$], an integer \inum{nRectX} which is dimensionless, and the origin \rnum{xOffset}.  A second line of input requires similar variables for the $y$-direction.  The origin may be negative.  Nodes run from the origin through origin plus length.
 
 Here is an example showing possible input file contents for this instruction:
 \begin{verbatim}
     generate uniform rectangles
-    1000.0, 1000
-    1.0, 1
+    1000.0, 1000, 0.0
+    1.0, 1, 0.0
 \end{verbatim}
-This input would generate a strip of 1000 rectangular elements with a total length of 1000 length units in the $x$-direction and 1 element with a width of 1 length unit in the $y$-direction.
+This input would generate a strip of 1000 rectangular elements with a total length of 1000 length units in the $x$-direction, starting at the origin, and 1 element with a width of 1 length unit in the $y$-direction.
 
 
 The rest of this document is subdivided into these sections:

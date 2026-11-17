@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from qgis.core import (
@@ -25,7 +26,7 @@ from qgis.gui import (
     QgsProjectionSelectionWidget,
     QgsRubberBand,
 )
-from qgis.PyQt.QtCore import Qt, QUrl
+from qgis.PyQt.QtCore import QSize, Qt, QUrl
 from qgis.PyQt.QtGui import QColor, QDesktopServices
 from qgis.PyQt.QtWidgets import (
     QButtonGroup,
@@ -57,7 +58,7 @@ from qgis.PyQt.QtWidgets import (
 from ..core import boundary as bnd
 from ..core.geo import LARGE_GRID_CELLS, MAX_REGIONAL_RES_M, grid_advice, utm_epsg
 from ..core.inventory import scan_folder
-from ..core.project import ROLES, DataFile, Options, Project
+from ..core.project import LENGTH_UNITS, ROLES, TIME_UNITS, DataFile, Options, Project
 from ..core.providers import KINDS, PROVIDERS
 from ..core.qgis_project import OSM_URI, bind_open_qgz, populate, refresh_qgz, release_surfaces_layers
 from .task import PipelineTask
@@ -65,7 +66,7 @@ from .task import PipelineTask
 SETTINGS = "mut_model_builder"
 KIND_TITLES = {
     "coarse": "Regional ground surface (~30 m)",
-    "fine": "Focus-area ground surface (~1 m lidar, used by 'New focus area...')",
+    "fine": "Focus-area ground surface (~1 m lidar, Groundwater Flow domain)",
     "bedrock": "Bedrock surface",
 }
 
@@ -81,9 +82,94 @@ def _spin(lo: float, hi: float, value: float, decimals: int = 1, suffix: str = "
     return box
 
 
+def _select_unit(combo: QComboBox, value: str, default: str) -> None:
+    index = combo.findData(value)
+    combo.setCurrentIndex(index if index >= 0 else combo.findData(default))
+
+
 def regional_size(project: Project) -> tuple[str, str]:
     """``grid_advice`` level and message for the project's regional grid."""
     return grid_advice(project.regional_grid(), LARGE_GRID_CELLS, 1.0, MAX_REGIONAL_RES_M, "regional")
+
+
+_ILLEGAL_TITLE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_TITLE = {
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+}
+_last_suggested_title = ""
+
+
+def _nearest_existing_dir(folder: str) -> str:
+    path = Path(folder)
+    if path.is_file():
+        path = path.parent
+    while not path.exists():
+        parent = path.parent
+        if parent == path:
+            return ""
+        path = parent
+    return path.as_posix() if path.is_dir() else ""
+
+
+def _save_dir(folder: str, *, create: bool) -> str:
+    """Existing directory QGIS can open. Forward slashes, as UI/lastProjectDir stores them."""
+    text = (folder or "").strip().strip('"')
+    if not text:
+        return ""
+    path = Path(text)
+    if not path.is_absolute():
+        return ""
+    if path.is_dir():
+        return path.as_posix()
+    if path.is_file():
+        return path.parent.as_posix() if path.parent.is_dir() else ""
+    if create and path.parent.is_dir() and path.name not in ("", ".", ".."):
+        try:
+            path.mkdir(parents=False, exist_ok=True)
+        except OSError:
+            return _nearest_existing_dir(str(path.parent))
+        if path.is_dir():
+            return path.as_posix()
+    return _nearest_existing_dir(text)
+
+
+def _safe_qgis_project_title(name: str) -> str:
+    title = " ".join((name or "").split())
+    for suffix in (".qgz", ".qgs"):
+        if title.lower().endswith(suffix):
+            title = title[: -len(suffix)].strip()
+    if not title or title.endswith((".", " ")) or _ILLEGAL_TITLE.search(title):
+        return ""
+    if title.split(".", 1)[0].upper() in _RESERVED_TITLE:
+        return ""
+    return title
+
+
+def suggest_unsaved_project_save(folder: str, project_name: str, *, create: bool = False) -> None:
+    """Point Project → Save at folder when the open QGIS project has no file yet.
+
+    QGIS 3.44 reads UI/lastProjectDir and appends the project title. A directory
+    that does not exist is ignored, so the dialog stays on the previous project.
+    """
+    global _last_suggested_title
+    qproject = QgsProject.instance()
+    if qproject.fileName():
+        return
+    target = _save_dir(folder, create=create)
+    if not target:
+        return
+    settings = QgsSettings()
+    settings.setValue("UI/lastProjectDir", target)
+    settings.sync()
+    name = _safe_qgis_project_title(project_name)
+    current = (qproject.title() or "").strip()
+    if name and (not current or current == _last_suggested_title):
+        dirty = qproject.isDirty()
+        qproject.setTitle(name)
+        qproject.setDirty(dirty)
+        _last_suggested_title = name
 
 
 def confirm_grid_size(parent, title: str, level: str, text: str) -> bool:
@@ -108,6 +194,8 @@ class ProjectPage(QWizardPage):
         self.description.setPlaceholderText(
             "e.g. Unconfined sand and gravel aquifer over fractured granite; assess drawdown from a proposed well field."
         )
+        if getattr(wizard, "embedded", False):
+            self.description.setMaximumHeight(72)
         self.output = QgsFileWidget()
         self.output.setStorageMode(QgsFileWidget.StorageMode.GetDirectory)
         load = QPushButton("Open existing project.yaml...")
@@ -118,7 +206,26 @@ class ProjectPage(QWizardPage):
         form.addRow("Description", self.description)
         form.addRow("Output folder", self.output)
         form.addRow("", load)
+        self.length_units = QComboBox()
+        for unit in LENGTH_UNITS:
+            self.length_units.addItem(unit, unit)
+        self.time_units = QComboBox()
+        for unit in TIME_UNITS:
+            self.time_units.addItem(unit, unit)
+        self.time_units.setCurrentIndex(self.time_units.findData("days"))
+        self.units_note = QLabel(
+            "Other values this plugin writes stay in meters and days. "
+            "Choosing another unit writes units of length and units of time, and does not convert those numbers."
+        )
+        self.units_note.setWordWrap(True)
+        form.addRow("Length", self.length_units)
+        form.addRow("Time", self.time_units)
+        form.addRow(self.units_note)
         self.registerField("name*", self.name)
+        self.output.fileChanged.connect(self._suggest_qgis_save)
+
+    def _suggest_qgis_save(self, _path: str = "") -> None:
+        suggest_unsaved_project_save(self.output.filePath(), self.name.text(), create=False)
 
     def validatePage(self) -> bool:
         folder = self.output.filePath().strip()
@@ -126,6 +233,7 @@ class ProjectPage(QWizardPage):
             QMessageBox.warning(self, "Output folder", "Choose an output folder.")
             return False
         Path(folder).mkdir(parents=True, exist_ok=True)
+        suggest_unsaved_project_save(folder, self.name.text(), create=False)
         return True
 
 
@@ -136,8 +244,8 @@ class SitePage(QWizardPage):
         self.setTitle("Location")
         self.setSubTitle(
             "Click 'Pick on map' and then the project location on the QGIS map, or type the coordinates. "
-            "Blue outline: regional model area (~30 m DEM). Detailed ~1 m surfaces are added later with "
-            "'New focus area...'."
+            "Blue outline: regional model area (~30 m DEM). Detailed ~1 m surfaces are added later "
+            "under Groundwater Flow (GWF) Domain."
         )
         self.lat = _spin(-90, 90, 0.0, 6, " deg", 0.01)
         self.lon = _spin(-180, 180, 0.0, 6, " deg", 0.01)
@@ -205,6 +313,39 @@ class SitePage(QWizardPage):
         return True
 
 
+class _CurrentPageStack(QStackedWidget):
+    """Size to the page on screen so a hidden boundary tool does not stretch the task."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.currentChanged.connect(self._refit)
+
+    def _refit(self, _index: int) -> None:
+        self.updateGeometry()
+        parent = self.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            parent.layout().invalidate()
+            parent.updateGeometry()
+
+    def sizeHint(self):  # noqa: N802
+        current = self.currentWidget()
+        if current is None:
+            return super().sizeHint()
+        hint = current.sizeHint()
+        if hint.height() < 0:
+            return QSize(0, 0)
+        return hint
+
+    def minimumSizeHint(self):  # noqa: N802
+        current = self.currentWidget()
+        if current is None:
+            return super().minimumSizeHint()
+        hint = current.minimumSizeHint()
+        if hint.height() < 0:
+            return QSize(0, 0)
+        return hint
+
+
 class BoundaryPage(QWizardPage):
     MODE_LABELS = {
         "square": "Square around the project location (regional half-width on the Location page)",
@@ -230,7 +371,8 @@ class BoundaryPage(QWizardPage):
             layout.addWidget(radio)
         self.group.button(0).setChecked(True)
 
-        self.stack = QStackedWidget()
+        embedded = getattr(wizard, "embedded", False)
+        self.stack = _CurrentPageStack() if embedded else QStackedWidget()
         self.stack.addWidget(QWidget())
 
         rect_panel = QWidget()
@@ -257,6 +399,8 @@ class BoundaryPage(QWizardPage):
         ws.addLayout(row)
         self.results = QListWidget()
         self.results.itemDoubleClicked.connect(lambda _item: self.use_selected())
+        if embedded:
+            self.results.setMaximumHeight(120)
         ws.addWidget(self.results)
         row = QHBoxLayout()
         self.use_button = QPushButton("Use selected")
@@ -304,6 +448,8 @@ class BoundaryPage(QWizardPage):
         self.boundary_name = ""
         self.boundary_source = ""
         self.set_busy(False)
+        if isinstance(self.stack, _CurrentPageStack):
+            self.stack.updateGeometry()
 
     def mode(self) -> str:
         return self.group.checkedButton().property("mode")
@@ -571,6 +717,7 @@ class SourcesPage(QWizardPage):
             "Sources that do not cover the regional area are disabled."
         )
         self.checks: dict[str, QCheckBox] = {}
+        self.embedded = getattr(wizard, "embedded", False)
         layout = QVBoxLayout(self)
         for kind in KINDS:
             group = QGroupBox(KIND_TITLES[kind])
@@ -608,7 +755,7 @@ class SourcesPage(QWizardPage):
         self.climate.setToolTip(
             "Downloads domain-mean daily precipitation and temperature (Daymet in North America, otherwise "
             "Open-Meteo ERA5) and PET, plus discharge near level-1 outlets (ECCC then USGS). Writes "
-            "1_data/climate and 1_data/flows for the report and for Build MUT project climate forcing."
+            "1_data/climate and 1_data/flows for the report and for Build MUT project climate condition."
         )
         self.refresh = QCheckBox("Ignore cached downloads (fetch again)")
 
@@ -617,8 +764,21 @@ class SourcesPage(QWizardPage):
         form.addRow("Regional cell size", self.coarse_res)
         form.addRow("Focus-area cell size (default)", self.fine_res)
         form.addRow("Minimum surficial thickness", self.min_thick)
+        if self.embedded:
+            bathymetry = QLabel(
+                "Not a Chapter 3 instruction. Lake bathymetry lowers the ground raster before "
+                "the elevation list is sampled."
+            )
+            bathymetry.setWordWrap(True)
+            form.addRow(bathymetry)
         form.addRow("", self.lakes)
         form.addRow("Smallest lake corrected", self.lake_area)
+        if self.embedded:
+            climate_flag = QLabel(
+                "Not a Chapter 3 instruction. This download feeds the recharge choice under Boundary Conditions."
+            )
+            climate_flag.setWordWrap(True)
+            form.addRow(climate_flag)
         form.addRow("", self.climate)
         form.addRow("", self.refresh)
         layout.addLayout(form)
@@ -722,7 +882,7 @@ class RunPage(QWizardPage):
             f"<b>{project.name}</b> at {project.lat:.5f}, {project.lon:.5f} in EPSG:{project.epsg}.<br>"
             + boundary
             + f"Regional grid {reg.width} x {reg.height} at {reg.res:g} m ({reg.cells / 1e6:,.1f} million cells). "
-            "Add ~1 m focus areas afterwards with 'New focus area...'.<br>"
+            "Add ~1 m focus areas afterwards under Groundwater Flow (GWF) Domain.<br>"
             + size_text
             + f"{len(used)} local file(s) in use; {len(project.providers)} download source(s) enabled.<br>"
             + (
@@ -745,6 +905,8 @@ class RunPage(QWizardPage):
         self.log.appendPlainText(text)
 
     def start(self) -> None:
+        if not self.wiz.project_page.validatePage():
+            return
         try:
             project = self.wiz.build_project()
         except ValueError as exc:
@@ -800,6 +962,9 @@ class RunPage(QWizardPage):
         self.append(f"Report: {result.report_path}")
         self.done_ok = True
         self.completeChanged.emit()
+        host = getattr(self.wiz, "host", None)
+        if host is not None:
+            host.set_project_path(str(project.yaml_path), source="wizard", force=True)
 
     def open_report(self) -> None:
         if getattr(self, "report_path", None):
@@ -807,14 +972,17 @@ class RunPage(QWizardPage):
 
 
 class ModelBuilderWizard(QWizard):
-    def __init__(self, iface) -> None:
-        super().__init__(iface.mainWindow())
+    def __init__(self, iface, embedded: bool = False) -> None:
+        super().__init__(None if embedded else iface.mainWindow())
         self.iface = iface
         self.canvas = iface.mapCanvas()
-        self.setWindowTitle("MUT Model Builder")
-        self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
-        self.setOption(QWizard.WizardOption.NoCancelButtonOnLastPage, False)
-        self.resize(820, 640)
+        self.embedded = embedded
+        self.host = None
+        if not embedded:
+            self.setWindowTitle("MUT Model Builder")
+            self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
+            self.setOption(QWizard.WizardOption.NoCancelButtonOnLastPage, False)
+            self.resize(820, 640)
 
         self.project_page = ProjectPage(self)
         self.site_page = SitePage(self)
@@ -822,9 +990,21 @@ class ModelBuilderWizard(QWizard):
         self.data_page = DataPage(self)
         self.sources_page = SourcesPage(self)
         self.run_page = RunPage(self)
-        pages = (self.project_page, self.site_page, self.boundary_page, self.data_page, self.sources_page, self.run_page)
-        for page in pages:
-            self.addPage(page)
+        if not embedded:
+            pages = (
+                self.project_page,
+                self.site_page,
+                self.boundary_page,
+                self.data_page,
+                self.sources_page,
+                self.run_page,
+            )
+            for page in pages:
+                self.addPage(page)
+            self.finished.connect(lambda _result: self.cleanup())
+        else:
+            self.setWindowFlags(Qt.WindowType.Widget)
+            self.hide()
 
         self.region_band = self._band(QColor(30, 90, 200))
         self.boundary_band = self._band(QColor(26, 150, 65))
@@ -833,7 +1013,6 @@ class ModelBuilderWizard(QWizard):
         self.extent_tool: QgsMapToolExtent | None = None
         self.previous_tool = None
         self.loaded: Project | None = None
-        self.finished.connect(lambda _result: self.cleanup())
 
     def _band(self, colour: QColor) -> QgsRubberBand:
         band = QgsRubberBand(self.canvas, Qgis.GeometryType.Polygon)
@@ -862,6 +1041,8 @@ class ModelBuilderWizard(QWizard):
             **extra,
             name=self.project_page.name.text().strip() or "project",
             description=self.project_page.description.toPlainText().strip(),
+            length_units=self.project_page.length_units.currentData() or "meters",
+            time_units=self.project_page.time_units.currentData() or "days",
             lat=site.lat.value(),
             lon=site.lon.value(),
             output_folder=out or os.getcwd(),
@@ -873,19 +1054,52 @@ class ModelBuilderWizard(QWizard):
             options=self.sources_page.options(),
         )
 
+    def show(self) -> None:
+        host = getattr(self, "host", None)
+        if host is not None:
+            host.show()
+            return
+        super().show()
+
+    def raise_(self) -> None:  # noqa: A003
+        host = getattr(self, "host", None)
+        if host is not None:
+            host.raise_()
+            return
+        super().raise_()
+
+    def activateWindow(self) -> None:
+        host = getattr(self, "host", None)
+        if host is not None:
+            host.activateWindow()
+            return
+        super().activateWindow()
+
     def load_yaml(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Open project.yaml", "", "Project files (*.yaml *.yml)")
-        if not path:
-            return
+        if path:
+            self.load_yaml_path(path, notify_host=True)
+
+    def load_yaml_path(self, path: str, *, notify_host: bool = False) -> bool:
         try:
             project = Project.load(Path(path))
         except (OSError, ValueError, TypeError) as exc:
             QMessageBox.warning(self, "Open project", f"Could not read {path}:\n{exc}")
-            return
+            return False
+        self.apply_project(project)
+        if notify_host:
+            host = getattr(self, "host", None)
+            if host is not None:
+                host.set_project_path(path, source="wizard")
+        return True
+
+    def apply_project(self, project: Project) -> None:
         self.loaded = project
         self.project_page.name.setText(project.name)
         self.project_page.description.setPlainText(project.description)
         self.project_page.output.setFilePath(project.output_folder)
+        _select_unit(self.project_page.length_units, project.length_units, "meters")
+        _select_unit(self.project_page.time_units, project.time_units, "days")
         site = self.site_page
         auto = project.epsg == utm_epsg(project.lat, project.lon)
         site.auto_crs.setChecked(auto)

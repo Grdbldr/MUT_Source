@@ -55,12 +55,12 @@ def _smooth_until(xy, fixed, tris, iterations: int, tolerance_m: float) -> dict:
 class SourceDefaults(unittest.TestCase):
     def test_mesh_spec_defaults_in_source(self):
         src = PROJECT_PY.read_text(encoding="utf-8")
-        self.assertIn("SMOOTHING_MAX_CAP = 10", src)
+        self.assertIn("SMOOTHING_MAX_CAP = 100", src)
         self.assertIn("smoothing_iterations: int = 10", src)
         self.assertIn("smoothing_tolerance_m: float = 0.01", src)
-        # Legacy low values bump to SMOOTHING_MAX_CAP when loading project.yaml (from_dict).
-        self.assertIn("if n < SMOOTHING_MAX_CAP:", src)
-        self.assertIn('m["smoothing_iterations"] = SMOOTHING_MAX_CAP', src)
+        # Legacy values below the old default of 10 bump to 10 on load; the cap is higher.
+        self.assertIn("if n < 10:", src)
+        self.assertIn('m["smoothing_iterations"] = 10', src)
         self.assertIn("min(SMOOTHING_MAX_CAP, max(1, int(self.smoothing_iterations)))", src)
 
     def test_build_mesh_always_smooths(self):

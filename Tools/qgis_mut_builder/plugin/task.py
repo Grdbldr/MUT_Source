@@ -9,13 +9,15 @@ from qgis.core import QgsTask
 from qgis.PyQt.QtCore import pyqtSignal
 
 from ..core.cln_export import export_cln
+from ..core.dams import search_control_structures
 from ..core.focus import build_focus
 from ..core.geo import GridTooLargeError
+from ..core.ground_mesh import build_ground_surface_mesh
 from ..core.mesh import build_mesh, preview_streams
 from ..core.mut_build import build_mut_project
 from ..core.pipeline import run_pipeline
-from ..core.restart_heads import restart_from_run
 from ..core.stream_map import map_streams_to_mesh
+from ..core.swf_refine import build_swf_mesh
 
 
 class _CancelableTask(QgsTask):
@@ -170,6 +172,37 @@ class MeshTask(_CancelableTask):
         self.completed.emit(ok)
 
 
+class GroundMeshTask(_CancelableTask):
+    message = pyqtSignal(str)
+    completed = pyqtSignal(bool)
+
+    def __init__(self, project, spec) -> None:
+        super().__init__(f"MUT ground surface mesh: {spec.name}")
+        self.project = project
+        self.spec = spec
+        self.result = None
+        self.error = ""
+
+    def run(self) -> bool:  # worker thread
+        try:
+            self.result = build_ground_surface_mesh(
+                self.project,
+                self.spec,
+                log=self.message.emit,
+                progress=self.setProgress,
+                is_canceled=self.stop_requested,
+            )
+            return True
+        except InterruptedError:
+            self.error = "Ground surface mesh canceled."
+        except Exception:  # noqa: BLE001 (reported to the user in the log)
+            self.error = traceback.format_exc()
+        return False
+
+    def finished(self, ok: bool) -> None:  # main thread
+        self.completed.emit(ok)
+
+
 class ClnExportTask(_CancelableTask):
     message = pyqtSignal(str)
     completed = pyqtSignal(bool)
@@ -254,6 +287,7 @@ class BuildMutTask(_CancelableTask):
                 self.model_spec,
                 log=self.message.emit,
                 progress=self.setProgress,
+                is_canceled=self.stop_requested,
             )
             return True
         except InterruptedError:
@@ -266,29 +300,69 @@ class BuildMutTask(_CancelableTask):
         self.completed.emit(ok)
 
 
-class RestartHeadsTask(_CancelableTask):
+class SwfMeshTask(_CancelableTask):
     message = pyqtSignal(str)
     completed = pyqtSignal(bool)
 
-    def __init__(self, source, target) -> None:
-        super().__init__("MUT starting heads from another run")
-        self.source = source
-        self.target = target
+    def __init__(self, project, spec) -> None:
+        super().__init__(f"MUT SWF mesh: {spec.name}")
+        self.project = project
+        self.spec = spec
+        self.result = False
+        self.error = ""
+        self.warnings: list[str] = []
+
+    def run(self) -> bool:  # worker thread
+        try:
+            warnings: list[str] = []
+
+            def warn(msg: str) -> None:
+                warnings.append(msg)
+                self.message.emit(f"WARNING: {msg}")
+
+            self.result = build_swf_mesh(
+                self.project,
+                self.spec,
+                mesh=None,
+                log=self.message.emit,
+                warn=warn,
+                progress=self.setProgress,
+            )
+            self.warnings = warnings
+            return bool(self.result)
+        except InterruptedError:
+            self.error = "SWF mesh build canceled."
+        except Exception:  # noqa: BLE001 (reported to the user in the log)
+            self.error = traceback.format_exc()
+        return False
+
+    def finished(self, ok: bool) -> None:  # main thread
+        self.completed.emit(ok)
+
+
+class DamsTask(_CancelableTask):
+    message = pyqtSignal(str)
+    completed = pyqtSignal(bool)
+
+    def __init__(self, project, refresh: bool = False) -> None:
+        super().__init__(f"MUT dams: {project.name}")
+        self.project = project
+        self.refresh = refresh
         self.result = None
         self.error = ""
 
     def run(self) -> bool:  # worker thread
         try:
-            self.result = restart_from_run(
-                self.source,
-                self.target,
+            self.result = search_control_structures(
+                self.project,
                 log=self.message.emit,
-                progress=self.setProgress,
+                refresh=self.refresh,
                 is_canceled=self.stop_requested,
+                progress=self.setProgress,
             )
             return True
         except InterruptedError:
-            self.error = "Starting heads canceled."
+            self.error = "Dam search canceled."
         except Exception:  # noqa: BLE001 (reported to the user in the log)
             self.error = traceback.format_exc()
         return False

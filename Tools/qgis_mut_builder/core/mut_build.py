@@ -13,6 +13,10 @@ from typing import Callable
 import numpy as np
 
 from .climate import (
+    AVERAGE_ATS_DELTAT_DAYS,
+    AVERAGE_ATS_TADJAT,
+    AVERAGE_ATS_TMAXAT_DAYS,
+    AVERAGE_ATS_TMINAT_DAYS,
     AVERAGE_SPINUP_DAYS,
     NET_RECHARGE_ASC,
     load_climate,
@@ -31,7 +35,14 @@ from .cln_export import (
     sample_raster,
     stream_preview_candidates,
 )
-from .flows import load_flows, retrieve_flows
+from .flows import (
+    gauge_recharge_m_per_d,
+    load_flows,
+    m_per_d_to_mm_per_yr,
+    mm_per_yr_to_m_per_d,
+    downstream_gauge,
+    retrieve_flows,
+)
 from .initial_conditions import (
     GWF_INITIAL_HEADS_CSV,
     SWF_INITIAL_HEADS_CSV,
@@ -39,6 +50,7 @@ from .initial_conditions import (
     expand_gwf_heads_ncv,
     lake_water_levels_at_nodes,
     stream_mask_from_nchos,
+    swf_head_and_depth,
     write_initial_heads_csv,
 )
 from .flow_control import (
@@ -51,7 +63,18 @@ from .lake_obs import (
     find_lake_level_obs_points,
     write_swf_lake_level_obs_instructions,
 )
-from .mesh import GB_PATH_MAX, mesh_outputs, model_polygon, mut_snippet, outlet_node_mask, write_nchos
+from .mesh import (
+    GB_PATH_MAX,
+    Mesh,
+    gb_path_too_long,
+    SOURCES,
+    mesh_outputs,
+    model_polygon,
+    mut_snippet,
+    outlet_node_mask,
+    read_gridbuilder,
+    write_nchos,
+)
 from .net import prepare_network
 from .project import MeshSpec, ModelSpec, Project, StreamOptions
 
@@ -140,6 +163,32 @@ def nchos_paths(project: Project, spec: MeshSpec) -> list[Path]:
     return out
 
 
+def _swf_block(project: Project, spec: MeshSpec) -> str:
+    """SWF domain. A refined Grid Builder mesh is used only when that mesh was written."""
+    from .swf_refine import swf_mesh_ready
+
+    if swf_mesh_ready(project, spec):
+        rel = f"..\\..\\2_mesh\\{spec.slug}_swf\\{spec.slug}_swf"
+        elev = "SWF_GroundElevation.list"
+        mesh_lines = [
+            "    swf mesh from gb",
+            f"    {rel}",
+        ]
+    else:
+        elev = "GroundElevation.list"
+        mesh_lines = []
+    lines = [
+        "    generate swf domain",
+        *mesh_lines,
+        "        top elevation",
+        "            elevation from list file",
+        f"            {elev}",
+        "        end top elevation",
+        "    end generate swf domain",
+    ]
+    return "\n".join(lines)
+
+
 def _mesh_block(project: Project, spec: MeshSpec) -> str:
     """Mesh load instructions (no stream comments - those are handled separately)."""
     rel = f"..\\..\\2_mesh\\{spec.slug}\\{spec.slug}"
@@ -152,28 +201,44 @@ def _mesh_block(project: Project, spec: MeshSpec) -> str:
     )
 
 
-def _cln_block(project: Project, spec: MeshSpec, model_dir: Path) -> str:
-    files = cln_files(project, spec)
-    if not files:
-        primary = Path(spec.cln_xyz_file) if spec.cln_xyz_file else None
-        files = [primary] if primary and primary.exists() else []
-    if not files:
+def _cln_block(
+    project: Project,
+    spec: MeshSpec,
+    model_dir: Path,
+    *,
+    include_streams: bool = True,
+    wells: list | None = None,
+) -> str:
+    from .wells import load_wells, well_xyz_paths
+
+    files: list[Path] = []
+    if include_streams:
+        files = cln_files(project, spec)
+        if not files:
+            primary = Path(spec.cln_xyz_file) if spec.cln_xyz_file else None
+            files = [primary] if primary and primary.exists() else []
+    well_rows = wells if wells is not None else load_wells(project)
+    well_files = well_xyz_paths(project) if well_rows else []
+    if not files and not well_files:
         return ""
-    # One generate cln domain (MUT resets the domain each time that block is entered);
-    # multiple cln from xyz list calls inside it append rivers as separate zones.
-    lines = ["! Streams as CLN (keep regional mesh); MUT splits at GWF faces"]
+    # One generate cln domain (MUT resets the domain each time that block is entered).
+    # Each xyz list is its own zone, streams first, then one zone per water well.
+    lines = ["! CLN: streams (when requested) and vertical water wells"]
+    entries: list[tuple[str, Path]] = []
     for i, path in enumerate(files, start=1):
-        rel = _rel_to(model_dir, path)
         stem = f"Streams_CLN_{i}" if len(files) > 1 else "Streams_CLN"
+        entries.append((stem, path))
+    for i, path in enumerate(well_files, start=1):
+        entries.append((f"Well_CLN_{i}", path))
+    for stem, path in entries:
         lines += [
             "",
             "cln mesh intersection",
-            rel,
+            _rel_to(model_dir, path),
             f"{stem}_split.dat",
         ]
     lines += ["", "generate cln domain"]
-    for i, _path in enumerate(files, start=1):
-        stem = f"Streams_CLN_{i}" if len(files) > 1 else "Streams_CLN"
+    for stem, _path in entries:
         lines += [
             "    cln from xyz list",
             f"    {stem}_split.xyzList",
@@ -188,10 +253,52 @@ def _cln_block(project: Project, spec: MeshSpec, model_dir: Path) -> str:
         "cln",
         "    clear chosen zones",
         "    choose all zones",
-        "    ! Channel 10 m × 1 m",
+        "    ! Channel 10 m × 1 m (wells included; edit the material if a pipe diameter is required)",
         "    chosen zones use cln material number",
         f"    {DEFAULT_CLN_MATERIAL}",
     ]
+    n_stream = len(files)
+    for i, well in enumerate(well_rows, start=1):
+        if i > len(well_files):
+            break
+        zone = n_stream + i
+        rate = float(getattr(well, "rate_m3d", 0.0))
+        lines += [
+            "",
+            "    clear chosen zones",
+            "    choose zone number",
+            f"    {zone}",
+            "    clear chosen cells",
+            "    choose cells by chosen zones",
+            f"    ! {getattr(well, 'name', f'Well {i}')}",
+            "    cln well",
+            f"    {rate:.8g}",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def _observation_block(project: Project, model_dir: Path, *, include_swf: bool, include_cln: bool) -> str:
+    """``observation points from csv file`` for each domain the user saved."""
+    from .observations import load_observations
+
+    saved = load_observations(project)
+    if saved is None:
+        return ""
+    rel = _rel_to(model_dir, saved.csv)
+    lines = ["! --- observation points ---"]
+    for domain in saved.domains:
+        if domain == "swf" and not include_swf:
+            continue
+        if domain == "cln" and not include_cln:
+            continue
+        lines += [
+            "active domain",
+            domain,
+            "    observation points from csv file",
+            f"    {rel}",
+        ]
+    if len(lines) == 1:
+        return ""
     return "\n".join(lines) + "\n"
 
 
@@ -211,54 +318,115 @@ def _nchos_block(project: Project, spec: MeshSpec, model_dir: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _ensure_outlet_nchos(project: Project, spec: MeshSpec, log: Callable[[str], None] = print) -> Path | None:
-    """Write or refresh ``.nchos.Outlet`` (downstream level-1 ends on the mesh boundary).
+def _nchos_node_count(path: Path) -> int | None:
+    """Number of node flags in a Fortran-unformatted ``.nchos`` file, or None if it cannot be read."""
+    import struct
 
-    Rematches ranked stream paths onto the mesh so outlets are true sinks (not every level-1 node
-    on the domain edge). Existing meshes get a correct critical-depth selection on Build MUT without
-    remeshing. Returns the path when at least one outlet node is flagged.
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 12:
+        return None
+    (n_header,) = struct.unpack_from("<i", data, 0)
+    pos = 8 + n_header
+    if n_header < 0 or pos + 4 > len(data):
+        return None
+    (n_flags,) = struct.unpack_from("<i", data, pos)
+    if n_flags < 0 or n_flags % 4:
+        return None
+    return n_flags // 4
+
+
+def _outlet_target_mesh(
+    project: Project, spec: MeshSpec, log: Callable[[str], None]
+) -> tuple[np.ndarray, np.ndarray, Path] | None:
+    """``(xy, 0-based triangles, Grid Builder prefix)`` for the mesh the SWF domain is numbered by.
+
+    A refined ``2_mesh/<slug>_swf`` mesh is used when it has been written. Otherwise the template
+    mesh CSVs are used. Ranked stream paths are mapped onto this mesh even when its ``stream_level``
+    column is all zeros.
     """
-    from .stream_map import load_mesh_from_csvs, map_paths_to_levels
+    from .stream_map import load_mesh_from_csvs
+    from .swf_refine import swf_mesh_prefix, swf_mesh_ready
+
+    if swf_mesh_ready(project, spec):
+        prefix = swf_mesh_prefix(project, spec)
+        try:
+            xy, tris, _zones = read_gridbuilder(prefix)
+        except (OSError, ValueError) as exc:
+            log(f"  WARNING: could not read SWF mesh for Outlet .nchos: {exc}")
+            return None
+        xy = np.array(xy, dtype=np.float64, copy=True)
+        tris = np.array(tris, dtype=np.int64) - 1
+        return xy, tris, prefix
 
     outs = mesh_outputs(project, spec)
-    prefix = outs["gb_prefix"]
-    outlet_path = prefix.with_name(f"{prefix.name}.nchos.Outlet")
     xy_csv, id_csv = outs["xy_csv"], outs["idnode_csv"]
     if not xy_csv.exists() or not id_csv.exists():
-        return outlet_path if outlet_path.exists() else None
+        return None
     try:
         mesh = load_mesh_from_csvs(xy_csv, id_csv)
     except (OSError, ValueError) as exc:
         log(f"  WARNING: could not rebuild outlet .nchos from mesh CSVs: {exc}")
-        return outlet_path if outlet_path.exists() else None
-    if mesh.level is None or not (mesh.level == 1).any():
-        if outlet_path.exists():
-            outlet_path.unlink()
         return None
+    if mesh.triangles is None:
+        return None
+    return mesh.xy, mesh.triangles, outs["gb_prefix"]
+
+
+def _ensure_outlet_nchos(project: Project, spec: MeshSpec, log: Callable[[str], None] = print) -> Path | None:
+    """Write or refresh ``.nchos.Outlet`` (downstream level-1 ends on the mesh boundary).
+
+    The file has one flag per node of the mesh the SWF domain uses (the refined SWF mesh when that
+    exists, otherwise the template mesh). Ranked stream paths are rematched onto that mesh, including
+    when the template CSV ``stream_level`` column is all zeros. Outlets are the downstream ends of
+    level-1 chains on the outer boundary, not every level-1 node. Returns the path when at least one
+    outlet node is flagged.
+    """
+    from .stream_map import map_paths_to_levels
+
+    loaded = _outlet_target_mesh(project, spec, log)
+    if loaded is None:
+        return None
+    xy, tris, prefix = loaded
+    n = len(xy)
+    outlet_path = prefix.with_name(f"{prefix.name}.nchos.Outlet")
 
     outlet_indices: list[int] | None = None
+    levels: np.ndarray | None = None
     try:
         paths = load_stream_paths(project, spec)
     except (OSError, ValueError, RuntimeError) as exc:
         log(f"  WARNING: could not load stream paths for Outlet refresh: {exc}")
         paths = []
-    if paths and mesh.triangles is not None and len(mesh.triangles):
+    if paths and tris is not None and len(tris):
         ds = (spec.streams.spacing_m if spec.streams else 0.0) or spec.boundary_spacing_m
         try:
-            _, _, outlet_indices = map_paths_to_levels(paths, mesh.xy, mesh.triangles, ds)
+            levels, _warns, outlet_indices = map_paths_to_levels(paths, xy, tris, ds)
         except (OSError, ValueError, RuntimeError) as exc:
             log(f"  WARNING: could not remap streams for Outlet refresh: {exc}")
             outlet_indices = None
 
     if outlet_indices is None:
-        # No path rematch — keep a previously written Outlet rather than inventing all boundary∩L1.
-        if outlet_path.exists():
+        # No path rematch — keep a previously written Outlet of the right length rather than
+        # inventing all boundary∩level-1 nodes or a Stream level file.
+        if outlet_path.exists() and _nchos_node_count(outlet_path) == n:
             log(f"  Keeping existing Outlet .nchos (stream-path rematch unavailable): {outlet_path.name}")
             return outlet_path
+        if outlet_path.exists():
+            outlet_path.unlink()
         log("  WARNING: no stream paths to locate critical-depth Outlet nodes")
         return None
 
-    mask = outlet_node_mask(mesh, outlet_indices=outlet_indices)
+    target = Mesh(
+        xy=xy,
+        fixed=np.ones(n, dtype=bool),
+        source=np.full(n, SOURCES.index("interior"), dtype=np.int8),
+        triangles=np.ascontiguousarray(tris, dtype=np.int64),
+        level=np.asarray(levels, dtype=np.int8),
+    )
+    mask = outlet_node_mask(target, outlet_indices=outlet_indices)
     if not mask.any():
         if outlet_path.exists():
             outlet_path.unlink()
@@ -267,6 +435,40 @@ def _ensure_outlet_nchos(project: Project, spec: MeshSpec, log: Callable[[str], 
     write_nchos(outlet_path, "Outlet", mask)
     log(f"  Outlet .nchos: {int(mask.sum())} downstream level-1 node(s) on boundary -> {outlet_path.name}")
     return outlet_path
+
+
+def _stream_mask_on_mesh(project: Project, spec: MeshSpec, xy: np.ndarray, tris: np.ndarray | None) -> np.ndarray:
+    """Nodes on ranked streams, mapped onto ``xy`` (0-based ``tris``). Empty if paths cannot be loaded."""
+    from .stream_map import map_paths_to_levels
+
+    mask = np.zeros(len(xy), dtype=bool)
+    try:
+        paths = load_stream_paths(project, spec)
+    except (OSError, ValueError, RuntimeError):
+        return mask
+    if not paths or tris is None or len(tris) == 0:
+        return mask
+    ds = (spec.streams.spacing_m if spec.streams else 0.0) or spec.boundary_spacing_m
+    try:
+        levels, _warns, _outlets = map_paths_to_levels(paths, xy, tris, ds)
+    except (OSError, ValueError, RuntimeError):
+        return mask
+    return np.asarray(levels) > 0
+
+
+def _swf_critical_depth_lines(outlet_rel: str) -> list[str]:
+    """Critical-depth SWBC on the level-1 outlet, indented as instructions inside ``_build.mut``."""
+    return [
+        "    active domain",
+        "    swf",
+        "        clear chosen cells",
+        "        choose cells from gb nodes",
+        f"        {outlet_rel}",
+        "        swbc zone name",
+        "        Outlet",
+        "        swf critical depth",
+        "",
+    ]
 
 
 def _outlet_nchos(project: Project, spec: MeshSpec, log: Callable[[str], None] = print) -> Path | None:
@@ -332,8 +534,29 @@ def _cln_area_m2(project: Project, spec: MeshSpec) -> float:
     return CLN_CHANNEL_WIDTH_M * _stream_length_m(project, spec)
 
 
+def gauge_uniform_recharge(project: Project, spec: MeshSpec) -> dict | None:
+    """Downstream-gauge uniform recharge, or ``None`` when discharge or area is missing.
+
+    Rate is mean Q (m3/s) * 86400 / mesh area (m2). The gauge is the ``flows.json`` entry
+    with the largest positive long-term mean discharge.
+    """
+    gauge = downstream_gauge(load_flows(project))
+    area = _mesh_area_m2(project, spec)
+    if gauge is None or area <= 0.0:
+        return None
+    q = float((gauge.get("lta") or {})["mean_m3s"])
+    rate = gauge_recharge_m_per_d(q, area)
+    return {
+        "gauge": gauge,
+        "area_m2": area,
+        "q_m3s": q,
+        "rate_m_per_d": rate,
+        "rate_mm_per_yr": m_per_d_to_mm_per_yr(rate),
+    }
+
+
 def _oc_times(monthly: list[dict], mode: str, *, spinup_days: float | None = None) -> list[str]:
-    if mode == "average":
+    if mode in ("average", "gauge", "specified"):
         from .climate import average_oc_times
 
         return average_oc_times(spinup_days)
@@ -394,6 +617,9 @@ def write_build_mut(
     lake_level_obs: bool = False,
     flow_control_structures: bool = False,
     initial_heads: str = "hydro",
+    outlet_rel: str | None = None,
+    restart_domains: list | None = None,
+    restart_source: Path | str | None = None,
 ) -> str:
     min_thik = project.options.min_thickness_m
     surf_w = log_proportional_weights(SURFICIAL_SUBLAYERS)
@@ -405,8 +631,11 @@ def write_build_mut(
         f"! Generated {datetime.now().isoformat(timespec='seconds')}\n"
         "build modflow usg\n"
         "\n"
+        "    units of length\n"
+        f"    {project.length_units}\n"
+        "\n"
         "    units of time\n"
-        "    days\n"
+        f"    {project.time_units}\n"
         "\n"
     )
     body = ["    ! --- template mesh ---"]
@@ -417,12 +646,7 @@ def write_build_mut(
         body += [
             "",
             "    ! --- SWF at ground surface ---",
-            "    generate swf domain",
-            "        top elevation",
-            "            elevation from list file",
-            "            GroundElevation.list",
-            "        end top elevation",
-            "    end generate swf domain",
+            _swf_block(project, spec),
         ]
 
     body += [
@@ -527,9 +751,20 @@ def write_build_mut(
                 f"    include {FLOW_CONTROL_INSTRUCTIONS}",
             ]
 
-    if include_cln:
+    from .wells import load_wells
+
+    well_rows = load_wells(project)
+    if include_cln or well_rows:
         body.append("")
-        for line in _cln_block(project, spec, model_dir).splitlines():
+        for line in _cln_block(
+            project, spec, model_dir, include_streams=include_cln, wells=well_rows
+        ).splitlines():
+            body.append(f"    {line}" if line else "")
+
+    obs = _observation_block(project, model_dir, include_swf=include_swf, include_cln=include_cln or bool(well_rows))
+    if obs:
+        body.append("")
+        for line in obs.splitlines():
             body.append(f"    {line}" if line else "")
 
     if initial_heads == "hydro":
@@ -550,6 +785,16 @@ def write_build_mut(
                 "        initial head from csv file",
                 f"        {SWF_INITIAL_HEADS_CSV}",
             ]
+    elif initial_heads == "restart":
+        from .restart_heads import restart_instructions
+
+        if not restart_domains or not restart_source:
+            raise ValueError(
+                "Starting heads from another run need a source model and at least one domain."
+            )
+        block = restart_instructions(restart_domains, Path(restart_source)).rstrip("\n")
+        body.append("")
+        body.extend(block.splitlines())
     else:
         body += [
             "",
@@ -567,14 +812,18 @@ def write_build_mut(
                 "        swf initial depth",
                 "        1.0d-4",
             ]
-    if climate_mode in ("average", "transient"):
+    if climate_mode in ("average", "transient", "gauge", "specified"):
         if climate_mode == "average":
             climate_note = "P-ET -> CLN GSTR then SWF RCH; TR spin-up (no GWF EVT)"
-        else:
+        elif climate_mode == "transient":
             climate_note = "P -> SWF RCH, PET -> GWF EVT"
+        elif climate_mode == "gauge":
+            climate_note = "downstream gauge Q/area -> uniform recharge; TR spin-up"
+        else:
+            climate_note = "specified uniform recharge; TR spin-up"
         body += [
             "",
-            f"    ! --- climate forcing ({climate_note}) ---",
+            f"    ! --- climate condition ({climate_note}) ---",
             "    include ClimateForcing.instructions",
             "",
         ]
@@ -590,6 +839,8 @@ def write_build_mut(
             "    end stress period",
             "",
         ]
+        if include_swf and outlet_rel:
+            body += _swf_critical_depth_lines(outlet_rel)
 
     times = oc_times or ["1.0"]
     body += [
@@ -630,6 +881,7 @@ def build_mut_project(
     model: ModelSpec,
     log: Callable[[str], None] = print,
     progress: Callable[[float], None] | None = None,
+    is_canceled: Callable[[], bool] | None = None,
 ) -> BuildMutResult:
     """Sample elevations, write list files, ``_build.mut`` and ``_post.mut``, record ``ModelSpec`` on the project."""
     progress = progress or (lambda pct: None)
@@ -638,6 +890,10 @@ def build_mut_project(
     grd = outs["folder"] / f"{spec.slug}.grd"
     if not grd.exists():
         raise FileNotFoundError(f"Mesh '{spec.name}' is not built ({outs['folder']})")
+    levels = list(range(1, int(spec.streams.levels) + 1)) if spec.streams is not None else []
+    too_long = gb_path_too_long(spec.slug, levels)
+    if too_long:
+        raise ValueError(too_long)
 
     xy_csv = outs["xy_csv"]
     if not xy_csv.exists():
@@ -688,6 +944,9 @@ def build_mut_project(
     progress(10)
 
     xy = read_mesh_xy(xy_csv)
+    swf_xy = None
+    swf_tris = None
+    z_swf = None
     log(f"  Sampling ground at {len(xy):,} mesh nodes ...")
     z_ground = sample_raster(ground, xy)
     filled = int(np.isnan(z_ground).sum())
@@ -703,6 +962,30 @@ def build_mut_project(
         z_ground[~finite] = z_ground[finite][idx]
         result.warnings.append(f"Filled {filled} ground elevation(s) from nearest nodes")
     write_elevation_list(model_dir / "GroundElevation.list", z_ground, "Ground elevation (m)")
+    if include_swf:
+        from .mesh import read_gridbuilder
+        from .swf_refine import swf_mesh_prefix, swf_mesh_ready
+
+        if getattr(spec, "coincident_surface", False):
+            log("  SWF uses the ground surface mesh (same nodes as GWF)")
+        elif swf_mesh_ready(project, spec):
+            swf_xy, swf_tris, _swf_zones = read_gridbuilder(swf_mesh_prefix(project, spec))
+            swf_xy = np.array(swf_xy, copy=True)
+            swf_tris = np.array(swf_tris, dtype=np.int64) - 1
+            log(f"  Sampling ground at {len(swf_xy):,} SWF nodes ...")
+            z_swf = sample_raster(ground, swf_xy)
+            missing = np.isnan(z_swf)
+            if missing.any():
+                finite = np.isfinite(z_swf)
+                if not finite.any():
+                    raise ValueError("No ground elevations sampled on the SWF mesh")
+                from scipy.spatial import cKDTree
+
+                tree = cKDTree(swf_xy[finite])
+                _, idx = tree.query(swf_xy[~finite], k=1)
+                z_swf[~finite] = z_swf[finite][idx]
+                result.warnings.append(f"Filled {int(missing.sum())} SWF ground elevation(s) from nearest nodes")
+            write_elevation_list(model_dir / "SWF_GroundElevation.list", z_swf, "SWF ground elevation (m)")
     progress(40)
 
     min_thik = project.options.min_thickness_m
@@ -760,16 +1043,16 @@ def build_mut_project(
     observed_notes = _copy_observed_flows(project, model_dir)
     outlet = _outlet_nchos(project, spec, log=log) if include_swf else None
     outlet_rel = _rel_to(model_dir, outlet) if outlet is not None else None
-    if include_swf and climate_mode in ("average", "transient"):
+    if include_swf:
         if outlet_rel:
             log(f"  Critical-depth SWBC Outlet file: {outlet_rel}")
         else:
             result.warnings.append(
                 "No .nchos.Outlet for critical-depth SWBC (need level-1 stream ends on the mesh "
-                "boundary). ClimateForcing will omit swf critical depth — not Stream level 1."
+                "boundary). SWF critical depth is omitted — not Stream level 1."
             )
     oc_times = ["1.0"]
-    if climate_mode in ("average", "transient"):
+    if climate_mode in ("average", "transient", "gauge", "specified"):
         lta = (climate_summary or {}).get("lta") or {}
         net_asc_rel = None
         a_mesh = None
@@ -778,6 +1061,8 @@ def build_mut_project(
         swf_rate = None
         spinup_days = None
         spinup_detail = None
+        uniform_rate = None
+        rate_notes: list[str] = []
         if climate_mode == "average":
             net_rate, clamped = net_recharge_m_per_d(lta)
             if clamped:
@@ -831,8 +1116,53 @@ def build_mut_project(
             spinup_detail = None
             log(
                 f"  TR spin-up duration={spinup_days:.6g} d "
-                f"(fixed; deltat=1e-7 d, tminat=1e-7 d, tmaxat=60 d, tadjat=1.1; SMS set {DEFAULT_SMS_SET})"
+                f"(fixed; deltat={AVERAGE_ATS_DELTAT_DAYS:.0e} d, tminat={AVERAGE_ATS_TMINAT_DAYS:.0e} d, "
+                f"tmaxat={AVERAGE_ATS_TMAXAT_DAYS:.0e} d, tadjat={AVERAGE_ATS_TADJAT}; SMS set {DEFAULT_SMS_SET})"
             )
+        elif climate_mode == "gauge":
+            info = gauge_uniform_recharge(project, spec)
+            if info is None:
+                raise RuntimeError(
+                    "Climate condition 'gauge' needs a downstream gauge with a positive mean "
+                    "discharge in 1_data/flows/flows.json and a positive mesh area. "
+                    "Choose another climate condition."
+                )
+            uniform_rate = info["rate_m_per_d"]
+            g = info["gauge"]
+            agency = str(g.get("agency") or "").upper()
+            sid = str(g.get("station_id") or "")
+            name = str(g.get("station_name") or "")
+            who = f"{agency} {sid}".strip()
+            if name:
+                who = f"{who} ({name})"
+            rate_notes = [
+                f"Downstream gauge {who}, mean Q={info['q_m3s']:.6g} m3/s",
+                (
+                    f"A_mesh={info['area_m2']:.3f} m2; uniform recharge={uniform_rate:.8f} m/d "
+                    f"({info['rate_mm_per_yr']:.6g} mm/yr) = Q*86400/A over the entire domain"
+                ),
+            ]
+            spinup_days = AVERAGE_SPINUP_DAYS
+            log(
+                f"  Gauge recharge: {who}, Q={info['q_m3s']:.6g} m3/s, "
+                f"A={info['area_m2']:.6g} m2, R={uniform_rate:.6g} m/d "
+                f"({info['rate_mm_per_yr']:.6g} mm/yr)"
+            )
+        elif climate_mode == "specified":
+            mm = float(model.recharge_mm_per_yr)
+            if mm <= 0.0:
+                raise RuntimeError(
+                    "Climate condition 'specified' needs a recharge rate greater than zero (mm/yr)."
+                )
+            uniform_rate = mm_per_yr_to_m_per_d(mm)
+            rate_notes = [
+                (
+                    f"Specified uniform recharge={uniform_rate:.8f} m/d "
+                    f"({mm:.6g} mm/yr) over the entire domain"
+                ),
+            ]
+            spinup_days = AVERAGE_SPINUP_DAYS
+            log(f"  Specified recharge={mm:.6g} mm/yr ({uniform_rate:.6g} m/d) over the entire domain")
         forcing = write_climate_forcing_instructions(
             model_dir / "ClimateForcing.instructions",
             mode=climate_mode,
@@ -849,6 +1179,8 @@ def build_mut_project(
             a_cln_m2=a_cln,
             spinup_days=spinup_days,
             spinup_detail=spinup_detail,
+            uniform_rate=uniform_rate,
+            rate_notes=rate_notes,
         )
         result.outputs["climate_forcing"] = forcing
         climate_text = forcing.read_text(encoding="utf-8")
@@ -908,8 +1240,43 @@ def build_mut_project(
     elif want_flow_control and not include_swf:
         result.warnings.append("Flow control structures need the SWF domain; skipped")
 
-    initial_heads = model.initial_heads if model.initial_heads in ("hydro", "surface") else "hydro"
-    if initial_heads == "hydro":
+    initial_heads = model.initial_heads if model.initial_heads in ("hydro", "surface", "restart") else "hydro"
+    restart_domains = None
+    restart_source: Path | None = None
+    if initial_heads == "restart":
+        from .restart_heads import restart_from_run
+        from .wells import load_wells as _load_wells_for_ic
+
+        source = Path(model.restart_source)
+        if not source.is_dir():
+            raise ValueError(
+                "Initial heads 'starting heads from another run' need the folder of a completed model "
+                "(Initial heads source run)."
+            )
+        wanted = ["GWF"]
+        if include_swf:
+            wanted.append("SWF")
+        if include_cln or _load_wells_for_ic(project):
+            wanted.append("CLN")
+
+        def _restart_progress(pct: float) -> None:
+            progress(60.0 + 22.0 * max(0.0, min(100.0, pct)) / 100.0)
+
+        restarted = restart_from_run(
+            source,
+            model_dir,
+            domains=wanted,
+            required=wanted,
+            patch=False,
+            log=log,
+            progress=_restart_progress,
+            is_canceled=is_canceled,
+        )
+        restart_domains = restarted.domains
+        restart_source = source
+        names = ", ".join(f"{item.domain} ({item.method})" for item in restarted.domains)
+        log(f"  Starting heads from {source.name}: {names}")
+    elif initial_heads == "hydro":
         if has_bedrock:
             z_bed_ic = z_bed
         else:
@@ -941,20 +1308,52 @@ def build_mut_project(
             f"({n_node_layers} NCV node layers)"
         )
         if include_swf:
+            # The refined SWF mesh is a different node set from the GWF template. MUT reads one
+            # starting head per SWF cell, so the CSV must follow that mesh, not the template.
+            if swf_xy is not None and z_swf is not None:
+                swf_lakes = project.surfaces_dir / "lakes.geojson"
+                swf_wl, swf_lake_warns = lake_water_levels_at_nodes(swf_xy, swf_lakes, project.epsg)
+                for w in swf_lake_warns:
+                    result.warnings.append(w)
+                swf_streams = _stream_mask_on_mesh(project, spec, swf_xy, swf_tris)
+                swf_head_out, swf_depth_out = swf_head_and_depth(
+                    z_swf,
+                    stream_mask=swf_streams,
+                    lake_water_level=swf_wl,
+                )
+                log(
+                    f"  SWF IC on the refined mesh: {len(swf_xy):,} nodes "
+                    f"({int(swf_streams.sum()):,} stream, {int(np.isfinite(swf_wl).sum()):,} lake); "
+                    f"template plan nodes {len(xy):,}"
+                )
+            else:
+                swf_head_out = hydro.swf_head
+                swf_depth_out = hydro.swf_depth
             swf_csv = write_initial_heads_csv(
                 model_dir / SWF_INITIAL_HEADS_CSV,
-                hydro.swf_head,
+                swf_head_out,
                 "SWF initial heads (lake spill / stream channel / thin film)",
             )
             result.outputs["swf_initial_heads"] = swf_csv
             log(
                 f"  SWF IC: depth min/mean/max = "
-                f"{float(hydro.swf_depth.min()):.4g}/"
-                f"{float(hydro.swf_depth.mean()):.4g}/"
-                f"{float(hydro.swf_depth.max()):.4g} m; wrote {swf_csv.name}"
+                f"{float(swf_depth_out.min()):.4g}/"
+                f"{float(swf_depth_out.mean()):.4g}/"
+                f"{float(swf_depth_out.max()):.4g} m; wrote {swf_csv.name} "
+                f"({len(swf_head_out):,} values)"
             )
     else:
         log("  Initial heads: legacy surface elevation + SWF thin film 1e-4 m")
+
+    from .observations import load_observations
+    from .wells import load_wells as _load_wells
+
+    saved_obs = load_observations(project)
+    if saved_obs is not None:
+        log(f"  Observation points: {saved_obs.csv.name} ({', '.join(saved_obs.domains)})")
+    saved_wells = _load_wells(project)
+    if saved_wells:
+        log(f"  Water wells as CLN: {len(saved_wells)}")
 
     text = write_build_mut(
         project,
@@ -971,6 +1370,9 @@ def build_mut_project(
         lake_level_obs=lake_obs_written,
         flow_control_structures=flow_control_written,
         initial_heads=initial_heads,
+        outlet_rel=outlet_rel,
+        restart_domains=restart_domains,
+        restart_source=restart_source,
     )
     mut_path = model_dir / "_build.mut"
     mut_path.write_text(text, encoding="utf-8")

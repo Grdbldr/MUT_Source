@@ -1,0 +1,521 @@
+                                  USG-TRANSPORT USG-TRANSPORT 
+       FURTHER  DEVELOPMENTS BASED ON MODFLOW-USG
+                 VERSION USG-TRANSPORT VERSION 2.7.1 Run Control
+
+ LIST FILE: Modflow.lst
+                         UNIT  104
+
+ OPENING Modflow.bas
+ FILE TYPE:BAS6   UNIT  105   STATUS:OLD    
+ FORMAT:FORMATTED              ACCESS:SEQUENTIAL          
+
+ OPENING Modflow.sms
+ FILE TYPE:SMS   UNIT  106   STATUS:OLD    
+ FORMAT:FORMATTED              ACCESS:SEQUENTIAL          
+
+ OPENING Modflow.oc
+ FILE TYPE:OC   UNIT  107   STATUS:OLD    
+ FORMAT:FORMATTED              ACCESS:SEQUENTIAL          
+
+ OPENING Modflow.lpf
+ FILE TYPE:LPF   UNIT  108   STATUS:OLD    
+ FORMAT:FORMATTED              ACCESS:SEQUENTIAL          
+
+ OPENING Modflow.dis
+ FILE TYPE:DISU   UNIT  110   STATUS:OLD    
+ FORMAT:FORMATTED              ACCESS:SEQUENTIAL          
+
+ OPENING Modflow.GWF.cbb
+ FILE TYPE:DATA(BINARY)   UNIT  111   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.GWF.HDS
+ FILE TYPE:DATA(BINARY)   UNIT  112   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.GWF.DDN
+ FILE TYPE:DATA(BINARY)   UNIT  113   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.GWF.VEL
+ FILE TYPE:DATA(BINARY)   UNIT  114   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.GWF.VELLin
+ FILE TYPE:DATA(BINARY)   UNIT  115   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.swf
+ FILE TYPE:SWF   UNIT  116   STATUS:OLD    
+ FORMAT:FORMATTED              ACCESS:SEQUENTIAL          
+
+ OPENING Modflow.SWF.cbb
+ FILE TYPE:DATA(BINARY)   UNIT  117   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.SWF.HDS
+ FILE TYPE:DATA(BINARY)   UNIT  118   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.SWF.DDN
+ FILE TYPE:DATA(BINARY)   UNIT  119   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.SWF.VEL
+ FILE TYPE:DATA(BINARY)   UNIT  120   STATUS:UNKNOWN
+ FORMAT:UNFORMATTED            ACCESS:STREAM              
+
+ OPENING Modflow.OBPT
+ FILE TYPE:OBPT   UNIT  121   STATUS:OLD    
+ FORMAT:FORMATTED              ACCESS:SEQUENTIAL          
+
+ OPENING Modflow.vel
+ FILE TYPE:VEL   UNIT  123   STATUS:OLD    
+ FORMAT:FORMATTED              ACCESS:SEQUENTIAL          
+
+ BAS -- BASIC PACKAGEUSG-TRANSPORT USG-TRANSPORT VERSION 2.7.1 Run Control  INPUT READ FROM UNIT  105
+ 
+ # MODFLOW-USGs Basic Package                                                    
+ # MODFLOW-USG BAS6 file written by Modflow-User-Tools version 2026.001 RELEASE  
+ THE FREE FORMAT OPTION HAS BEEN SELECTED
+ RICHARDS EQUATION SOLUTION
+ THE UNSTRUCTURED GRID OPTION HAS BEEN SELECTED
+
+ DIS -- UNSTRUCTURED GRID DISCRETIZATION PACKAGE, VERSION 1 : 5/17/2010 - INPUT READ FROM UNIT  110
+ # MODFLOW-USG DIS file written by Modflow-User-Tools version 2026.001 RELEASE
+ #1.   NODES    NLAY     NJAG     IVSD     NPER    ITMUNI   LENUNI   IDSYMRD
+          8 NODES         2 NLAY        36 NJAG  VERT. SUBDISCRETIZATION INDEX, IVSD = -1
+ INDEX FOR INPUT OF UNSTRUCTURED, FINITE-VOLUME CONNECTIVITY INFORMATION, IDSYMRD =   0
+        1 STRESS PERIOD(S) IN SIMULATION
+ MODEL TIME UNIT IS SECONDS
+ MODEL LENGTH UNIT IS METERS
+  Confining bed flag for each layer:
+   0   0
+
+ SWF -- SURFACE WATER FLOW (SWF) DISCRETIZATION PROCESS, VERSION 1, 10/1/2023 INPUT READ FROM UNIT  116
+ # MODFLOW-USG SWF file written by Modflow-User-Tools version 2026.001 RELEASE
+ #1. NSWFNDS  NJA_SWF  NSWFGWC   NSWFTYP  ISWFCB  ISWFHD   ISWFDD    ISWFIB
+
+
+
+                                 IA
+ READING ON UNIT  116 WITH FORMAT: (FREE)              
+
+
+
+                                 JA
+ READING ON UNIT  116 WITH FORMAT: (FREE)              
+ #    IFNO    IFTYP            FAREA               FELEV        ISSWADI
+ #    IFNO   IFGWNO       IFCON                 SGCL          SGCAREA       ISGWADI
+ # ISWFTYP               SMANN                SWFH1                SWFH2               SOBST               SDEPR
+ SWF TYPE PROPERTIES: IFNO, SMANN, SWFH1, SWFH2, SOBST, SDEPR
+          1    0.548000E-01    0.100000E-05    0.100000E-05     0.00000        0.100000    
+
+ DIS -- UNSTRUCTURED GRID DISCRETIZATION PACKAGE, VERSION 1 : 5/17/2010 - INPUT READ FROM UNIT  110
+
+   NO. OF NODES PER LAYER =         4
+
+
+
+                                TOP FOR LAYER   1
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+
+                                TOP FOR LAYER   2
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+
+                                BOT FOR LAYER   1
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+
+                                BOT FOR LAYER   2
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+
+                               AREA FOR LAYER   1
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+
+                                 IA
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+
+                                 JA
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+
+               CONNECTION LENGTH 12 FOR LAYER   1
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+
+                 PERPENDICULAR AREA
+ READING ON UNIT  110 WITH FORMAT: (FREE)              
+
+
+ STRESS PERIOD     LENGTH       TIME STEPS     MULTIPLIER FOR DELT    SS FLAG
+ ----------------------------------------------------------------------------
+        1        1.0000000E-03      1                    1.100         TR
+
+ TRANSIENT SIMULATION
+
+
+
+
+
+
+                     BOUNDARY ARRAY FOR LAYER   1
+ READING ON UNIT  105 WITH FORMAT: (FREE)              
+
+
+
+                     BOUNDARY ARRAY FOR LAYER   2
+ READING ON UNIT  105 WITH FORMAT: (FREE)              
+
+ AQUIFER HEAD WILL BE SET TO   9.0000     AT ALL NO-FLOW NODES (IBOUND=0).
+
+
+
+                       INITIAL HEAD FOR LAYER   1
+ READING ON UNIT  105 WITH FORMAT: (FREE)              
+
+
+
+                       INITIAL HEAD FOR LAYER   2
+ READING ON UNIT  105 WITH FORMAT: (FREE)              
+ # MODFLOW-USG OC file written by Modflow-User-Tools version 2026.001 RELEASE
+
+ ADAPTIVE TIME STEPPING PERFORMED. ATS VARIABLES WILL BE READ.
+ -------------------------------------------------------------
+
+          OUTPUT WILL BE PRINTED AT FOLLOWING       1 TIMES
+          --------------------------------------------------
+  1.0000000E-03
+
+ OUTPUT CONTROL IS SPECIFIED ONLY AT TIME STEPS FOR WHICH OUTPUT IS DESIRED
+ DARCY VELOCITY WILL BE SAVED ON UNIT  114
+ LINEAR VELOCITY WILL BE SAVED ON UNIT  115
+ HEAD PRINT FORMAT CODE IS   0    DRAWDOWN PRINT FORMAT CODE IS   0
+ HEADS WILL BE SAVED ON UNIT  112    DRAWDOWNS WILL BE SAVED ON UNIT  113
+
+ LPF -- LAYER-PROPERTY FLOW PACKAGE, VERSION 7, 5/2/2005
+         INPUT READ FROM UNIT  108
+ # MODFLOW-USG Layer Property Flow (LPF) Package written by Modflow-User-Tools version 2026.001 RELEASE
+ #1a. ILPFCB      HDRY         NPLPF   IKCFLAG     Options
+ CELL-BY-CELL FLOWS WILL BE SAVED ON UNIT  111
+ HEAD AT CELLS THAT CONVERT TO DRY= -1.00000E+30
+ No named parameters
+ IKCFLAG=0, NODAL INPUT OF HY AND CV
+ CONSTANTCV OPTION:
+ Constant vertical conductance for convertible layers
+ NOVFC OPTION:
+ Do not apply the vertical flow correction
+
+   LAYER FLAGS:
+ LAYER       LAYTYP        LAYAVG         CHANI        LAYVKA        LAYWET
+ ---------------------------------------------------------------------------
+    1             4             0     1.000E+00             0             0
+    2             4             0     1.000E+00             0             0
+
+   INTERPRETATION OF LAYER FLAGS:
+                        INTERBLOCK     HORIZONTAL    DATA IN
+         LAYER TYPE   TRANSMISSIVITY   ANISOTROPY   ARRAY VKA   WETTABILITY
+ LAYER      (LAYTYP)      (LAYAVG)       (CHANI)      (LAYVKA)      (LAYWET)
+ ---------------------------------------------------------------------------
+    1     UPSTREAM       HARMONIC     1.000E+00    VERTICAL K  NON-WETTABLE
+    2     UPSTREAM       HARMONIC     1.000E+00    VERTICAL K  NON-WETTABLE
+
+ WETTING CAPABILITY IS NOT ACTIVE IN ANY LAYER
+
+
+
+              HYD. COND. ALONG ROWS FOR LAYER   1
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                VERTICAL HYD. COND. FOR LAYER   1
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                   SPECIFIC STORAGE FOR LAYER   1
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                     SPECIFIC YIELD FOR LAYER   1
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                              alpha FOR LAYER   1
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                               beta FOR LAYER   1
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                                 sr FOR LAYER   1
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                              brook FOR LAYER   1
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+              HYD. COND. ALONG ROWS FOR LAYER   2
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                VERTICAL HYD. COND. FOR LAYER   2
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                   SPECIFIC STORAGE FOR LAYER   2
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                     SPECIFIC YIELD FOR LAYER   2
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                              alpha FOR LAYER   2
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                               beta FOR LAYER   2
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                                 sr FOR LAYER   2
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+
+
+                              brook FOR LAYER   2
+ READING ON UNIT  108 WITH FORMAT: (FREE)              
+
+ SWF -- SURFACE DOMAIN FLOW PACKAGE, VERSION 1, 5/17/2010 INPUT READ FROM UNIT  116
+
+
+
+                SWF BOUNDARY ARRAY  FOR LAYER   1
+ READING ON UNIT  116 WITH FORMAT: (FREE)              
+
+
+
+                SWF BOUNDARY ARRAY  FOR LAYER   1
+ READING ON UNIT  116 WITH FORMAT: (FREE)              
+
+
+
+                SWF BOUNDARY ARRAY 
+ READING ON UNIT  116 WITH FORMAT: (FREE)              
+
+
+
+                  SWF INITIAL HEAD 
+ READING ON UNIT  116 WITH FORMAT: (FREE)              
+
+ OBPT -- Observation Points - VERSION 1 INPUT READ FROM UNIT  121
+ # MODFLOW-USG OBPT file written by Modflow-User-Tools version 2026.001 RELEASE
+ #      nGWFObsPnt  nSWFObsPnt  nCLNObsPnt   iGWFOBS     iSWFOBS     iCLNOBS
+           0           0           0           0           0           0
+
+ VEL -- FLOW VELOCITY PACKAGE, INPUT READ FROM UNIT  123
+ # MODFLOW-USG VEL file written by Modflow-User-Tools version 2026.001 RELEASE
+ GWF DARCY VELOCITY UNIT   114  GWF LINEAR VELOCITY UNIT   115
+ CLN DARCY VELOCITY UNIT     0  CLN LINEAR VELOCITY UNIT     0
+ SWF DARCY VELOCITY UNIT   120
+
+
+
+                           POROSITY FOR LAYER   1
+ READING ON UNIT  123 WITH FORMAT: (FREE)              
+
+
+
+                           POROSITY FOR LAYER   2
+ READING ON UNIT  123 WITH FORMAT: (FREE)              
+ READING GWF NODE COORDINATES (X Y Z) FOR VELOCITY
+ # GWF X Y Z
+ READING SWF NODE COORDINATES (X Y Z) FOR VELOCITY
+ # SWF X Y Z
+
+ SMS -- SPARSE MATRIX SOLVER PACKAGE, VERSION 7, 5/2/2005
+         INPUT READ FROM UNIT106
+ # MODFLOW-USG SMS file written by Modflow-User-Tools version 2026.001 RELEASE
+ # SMS parameter set from record    1, Default
+ #1b.   HCLOSE         HICLOSE      MXITER     ITER1     IPRSMS   NONLINMETH LINMETH   Options...
+ No named parameters
+  ALL SOLVER INPUT DATA WILL BE READ FROM THE SOLVER INPUT FILE. 
+ ONLY ACTIVE NODES WILL BE PASSED TO THE SOLVER
+ BOTTOM DAMPING APPLIED TO EACH LINEAR SOLUTION
+ #2.  THETA    AKAPPA     GAMMA   AMOMENTUM  NUMTRACK   BTOL     BREDUC    RESLIM
+ OUTER ITERATION CONVERGENCE CRITERION (HCLOSE) =    0.100000E-02
+ INNER ITERATION CONVERGENCE CRITERION (HICLOSE) =    0.100000E-04
+ MAXIMUM NUMBER OF OUTER ITERATIONS (MXITER)     =       250
+ MAXIMUM NUMBER OF INNER ITERATIONS (ITER1)      =       600
+ SOLVER PRINTOUT INDEX             (IPRSMS)      =         1
+ NONLINEAR ITERATION METHOD    (NONLINMETH)      =         1
+ LINEAR SOLUTION METHOD           (LINMETH)      =         1
+ D-B-D WEIGHT REDUCTION FACTOR      (THETA)      =    0.700000E+00
+ D-B-D WEIGHT INCREASE INCREMENT    (KAPPA)      =    0.100000E+00
+ D-B-D PREVIOUS HISTORY FACTOR      (GAMMA)      =    0.100000E+00
+ MOMENTUM TERM                  (AMOMENTUM)      =    0.000000E+00
+ MAXIMUM NUMBER OF BACKTRACKS    (NUMTRACK)      =       200
+ BACKTRACKING TOLERANCE FACTOR       (BTOL)      =    0.100000E+01
+ BACKTRACKING REDUCTION FACTOR     (BREDUC)      =    0.200000E+00
+ BACKTRACKING RESIDUAL LIMIT      (RES_LIM)      =    0.100000E+01
+ TRUNCATED NEWTON FLAG     (ITRUNCNEWTON)      =         0
+ ***Newton Linearization will be used***
+ 
+ ***XMD linear solver will be used***
+ XMD -- LINEAR SOLUTION BY XMD PACKAGE VERSION 1.30
+     BY MOTOMU IBARAKI, THE OHIO STATE UNIVERSITY, COLUMBUS, OH
+                 INPUT READ FROM UNIT106
+ #3.    IACL     NORDER     LEVEL    NORTH     IREDSYS  RRCTOL    IDROPTOL    EPSRN
+ ACCELERATION METHOD                    (IACL) =         1
+ EQUATION ORDERING FLAG               (NORDER) =         0
+ LEVEL OF FILL                         (LEVEL) =         7
+ MAXIMUM NUMBER OF ORTHOGONALIZATIONS  (NORTH) =        14
+ INDEX FOR USING REDUCED SYSTEM      (IREDSYS) =         0
+ RESID. REDUCTION CONVERGE CRITERION  (RRCTOL) =  0.000000E+00
+ INDEX FOR USING DROP TOLERANCE     (IDROPTOL) =         1
+ DROP TOLERANCE VALUE                 ((EPSRN) =  0.100000E-02
+ 
+
+ OUTPUT CONTROL FOR STRESS PERIOD        1
+    DELTAT   0.100000E-02
+    TMINAT   0.100000E-02
+    TMAXAT   0.100000E-02
+    TADJAT    1.10000    
+    TCUTAT    2.00000    
+    SAVE HEAD FOR ALL LAYERS
+    PRINT HEAD FOR ALL LAYERS
+    SAVE DRAWDOWN FOR ALL LAYERS
+    SAVE BUDGET
+    PRINT BUDGET
+    SAVE DARCY VELOCITY
+    SAVE LINEAR VELOCITY
+1
+                            STRESS PERIOD NO.    1, LENGTH =  0.1000000E-02
+                            -----------------------------------------------
+
+                            INITIAL TIME STEP SIZE =  0.1000000E-02
+ -------------------------------------------------------------------------------------
+ 
+ SOLVING FOR HEAD 
+ Outer-Iteration  Inner-Iteration  Backtracking  Number of        Incoming       Outgoing      Cutoff     Maximum Head Change      Maximum Head Change
+     Number           Count           Flag       Backtracks       Residual       Residual      Residual            Value               Location
+        1                             0             0          0.132102E+07     0.132102E+07   -1.00000    
+        1                2                                                                                       0.249883                      4           GWF-node number
+        1                2                                                                                      -0.124949E-03                  3           SWF-node number
+        2                             0             0          0.418537E-16     0.418537E-16   -1.00000    
+        2                1                                                                                      -0.159872E-13                  3           GWF-node number
+        2                1                                                                                      -0.355271E-14                  6           SWF-node number
+
+
+     2 CALLS TO SPARSE MATRIX SOLVER PACKAGE  IN FLOW TIME STEP       1 STRESS PERIOD       1
+
+ TOTAL OF       2OUTER ITERATIONS
+  MAXIMUM CHANGE FOR EACH ITERATION:
+   MAX. CHANGE        NODE  MAX. CHANGE        NODE  MAX. CHANGE        NODE  MAX. CHANGE        NODE  MAX. CHANGE        NODE
+ ------------------------------------------------------------------------------------------------------------------------------------
+   0.24988    ,          4 -0.15987E-13,          3
+ UBUDSVU SAVING "         STORAGE" ON UNIT 111 AT TIME STEP      1, STRESS PERIOD      1
+ UBUDSV SAVING "     SWF STORAGE" ON UNIT 117 AT TIME STEP      1, STRESS PERIOD       1
+ UBUDSVU SAVING "   CONSTANT HEAD" ON UNIT 111 AT TIME STEP      1, STRESS PERIOD      1
+ UBUDSVU SAVING "   FLOW JA FACE " ON UNIT 111 AT TIME STEP      1, STRESS PERIOD      1
+ UBUDSVU SAVING "             SWF" ON UNIT 111 AT TIME STEP      1, STRESS PERIOD      1
+ UBUDSVU SAVING "  SWF CONST HEAD" ON UNIT 117 AT TIME STEP      1, STRESS PERIOD      1
+ UBUDSVU SAVING "   FLOW SWF FACE" ON UNIT 117 AT TIME STEP      1, STRESS PERIOD      1
+ UBUDSVU SAVING "             GWF" ON UNIT 117 AT TIME STEP      1, STRESS PERIOD      1
+1
+             HEADU IN LAYER       1 AT END OF TIME STEP       1 IN STRESS PERIOD       1 STRESS TIME   0.100000E-02 TOTAL TIME   0.100000E-02
+  -----------------------------------------------------------------------------------------------------------------------------------------
+        1..    9.250       9.250       9.250       9.250    
+1
+             HEADU IN LAYER       2 AT END OF TIME STEP       1 IN STRESS PERIOD       1 STRESS TIME   0.100000E-02 TOTAL TIME   0.100000E-02
+  -----------------------------------------------------------------------------------------------------------------------------------------
+        5..    9.000       9.000       9.000       9.000    
+
+ HEAD WILL BE SAVED ON UNIT      112 AT END OF TIME STEP        1, STRESS PERIOD        1
+
+ DRAWDOWN WILL BE SAVED ON UNIT  113 AT END OF TIME STEP      1, STRESS PERIOD      1
+1
+         SWF HEADS IN LAYER   1 AT END OF TIME STEP    1 IN STRESS PERIOD    1
+  ---------------------------------------------------------------------------
+
+            1           2           3           4           5           6           7           8           9
+ ............................................................................................................
+   1    10.10       10.10       10.10       10.10       10.10       10.10       10.10       10.10       10.10    
+
+ SWF HEAD WILL BE SAVED ON UNIT  118 AT END OF TIME STEP   1, STRESS PERIOD    1
+
+ SWF DRAWDOWN WILL BE SAVED ON UNIT  119 AT END OF TIME STEP   1, STRESS PERIOD    1
+1
+  VOLUMETRIC BUDGET FOR ENTIRE MODEL AT END OF TIME STEP       1 IN STRESS PERIOD       1
+  ---------------------------------------------------------------------------------------
+
+     CUMULATIVE VOLUMES      L**3       RATES FOR THIS TIME STEP      L**3/T
+     ------------------                 ------------------------
+
+           IN:                                      IN:
+           ---                                      ---
+             STORAGE =           0.0000               STORAGE =           0.0000
+         SWF STORAGE =           1.2495           SWF STORAGE =        1249.4887
+       CONSTANT HEAD =           0.0000         CONSTANT HEAD =           0.0000
+      SWF CONST HEAD =           0.0000        SWF CONST HEAD =           0.0000
+
+            TOTAL IN =           1.2495              TOTAL IN =        1249.4887
+
+          OUT:                                     OUT:
+          ----                                     ----
+             STORAGE =           1.2495               STORAGE =        1249.4887
+         SWF STORAGE =           0.0000           SWF STORAGE =           0.0000
+       CONSTANT HEAD =           0.0000         CONSTANT HEAD =           0.0000
+      SWF CONST HEAD =           0.0000        SWF CONST HEAD =           0.0000
+
+           TOTAL OUT =           1.2495             TOTAL OUT =        1249.4887
+
+            IN - OUT =       9.5046E-12              IN - OUT =       9.5047E-09
+
+ PERCENT DISCREPANCY =           0.00     PERCENT DISCREPANCY =           0.00
+
+
+
+
+
+
+          TIME SUMMARY AT END OF TIME STEP         1 IN STRESS PERIOD         1
+                    SECONDS     MINUTES      HOURS       DAYS        YEARS
+                    -----------------------------------------------------------
+   TIME STEP LENGTH 1.00000E-03 1.66667E-05 2.77778E-07 1.15741E-08 3.16881E-11
+ STRESS PERIOD TIME 1.00000E-03 1.66667E-05 2.77778E-07 1.15741E-08 3.16881E-11
+         TOTAL TIME 1.00000E-03 1.66667E-05 2.77778E-07 1.15741E-08 3.16881E-11
+1
+
+ Run end date and time (yyyy/mm/dd hh:mm:ss): 2026/11/03  7:49:43
+ Elapsed run time:  0.014 Seconds
+

@@ -577,7 +577,8 @@ module NumericalMesh
         type (mesh)  M
 
         integer(i4) :: i, in1, in2, in3, in4 
-        
+
+        if (allocated(seg_node)) deallocate(seg_node)
         allocate(seg_node(M%nElements*4,2))
         
         !     construct the array of boundary segment nodes

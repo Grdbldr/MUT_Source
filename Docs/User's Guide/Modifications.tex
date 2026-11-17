@@ -1,4 +1,39 @@
 \label{chapter:modifications}
+\label{changes:2026.004}
+Changes in version 2026.004:
+\begin{itemize}
+\item New developer command \fpath{Tools\mut_version.py} (Appendix~\ref{sec:mut_version}). On the first version of a calendar year it sets the version to that year and 000 (for example 2026.000). Later versions in the same year increment the three-digit counter. The command writes the version into the source and this User's Guide, builds \texttt{Release|x64} when \fpath{x64\Release\Modflow-User-Tools.exe} does not already contain that version, and runs the verification suite.
+\end{itemize}
+
+\label{changes:2026.003}
+Changes in version 2026.003:
+\begin{itemize}
+\item {\sf generate rectangles interactive} builds a graded rectangular template. {\tt extents} supplies the corner stations. Repeating {\tt xgrade} and {\tt ygrade} lines add stations that grow from a start size by a stretch factor, up to a maximum step. The stations are sorted and merged, then the quads are filled in the same way as {\sf generate variable rectangles}. {\sf generate uniform rectangles} reads an origin after the length and the rectangle count on each line; the origin may be negative.
+\item QGIS {\sf MUT Cartesian Model} collects those three rectangle grids on a local origin and writes \fpath{_build.mut}. The build stops at the template mesh.
+\item Node-centred connection geometry accepts an incenter--incenter segment that misses the shared face by less than $10^{-6}$ on the unit interval, and clamps the contact onto the segment. Roundoff on large coordinates was stopping {\sf generate swf domain} with {\tt rseg} about $-10^{-11}$ while {\tt rcut} was $0.5$. The coordinate lines of that diagnostic no longer overflow the internal write ({\tt forrtl} 27). Rebuild \mut\ and rerun the model; the mesh does not need to be rebuilt.
+\end{itemize}
+
+\label{changes:2026.002}
+Changes in version 2026.002:
+\begin{itemize}
+\item QGIS Model Builder 0.8.55: free nodes in the ground-surface mesh follow one size field, growing by 1.5 from shores, streams and dam crests out to the regional spacing, so the regional mesh meets the fine feature mesh without a row of long triangles. Rebuild the ground-surface mesh.
+\item QGIS Model Builder 0.8.54: after smoothing, a node shared by more than six triangles can receive a new free node in that fan. The new node stays free, so the relaxation that follows can move it. Boundary, shore, dam and stream edges stay. Rebuild the ground-surface mesh.
+\item QGIS Model Builder 0.8.53: the long-term-average climate spin-up is a transient period of $10^{7}$~d with maximum timestep $10^{6}$~d ({\sf tmaxat}). The first step stays $10^{-7}$~d. Output-control times run through $10^{7}$~d. Rebuild the MUT project to pick this up.
+\item QGIS Model Builder 0.8.52: an edge flip or split no longer deletes a triangle and then refuses to write the replacement. That refusal (the new face would sit on the same side of an edge that already has a triangle, which makes nodal control-volume geometry fail) used to leave a one-triangle hole. Any such hole still in a finished mesh is filled. Rebuild the ground-surface mesh.
+\item QGIS Model Builder 0.8.51: {\sf Ground surface mesh...} (the menu item after {\sf New hydrogeological model...}) builds one triangulation for both \swf\ and \gwf, with separate target sizes for the regional boundary, the interior, rivers, lakes, lake edges and dams. The domains are coincident at ground surface. {\sf Observation points...} and {\sf Water wells (CLN)...} write a CSV of named points and vertical well screens. Headless: {\tt ground-mesh}.
+\item Node-centred connection geometry ({\tt set\_connection\_geometry}) now reports the element, face, neighbour and segment parameters when the incenter--incenter segment does not cross the shared face. That failure usually means overlapping or non-manifold triangles in the plan mesh (for example a fine \swf\ mesh from an earlier Model Builder build).
+\item QGIS Model Builder 0.8.46: \swf\ mesh write refuses same-side / non-manifold triangle stacks on an edge (keeps the largest triangle per side) so \mut\ can build NCV geometry. Remesh any existing \fpath{2\_mesh/*\_swf} that failed with ``Lines do not intersect''.
+\end{itemize}
+
+\label{changes:2026.001}
+Changes in version 2026.001:
+\begin{itemize}
+\item {\sf swf mesh from gb}, read inside {\sf generate swf domain} and before {\sf top elevation}. The \swf\ plan mesh can be a \gb\ mesh of its own while the \gwf\ domain keeps the template. Each \swf--\gwf\ link is an overlap of the control-volume pieces, and the link area is that overlap. Matching meshes still write one link per cell with the \gwf\ node equal to the cell index. The nodal \swf\ geometry file writes \swf\ cell centres.
+\item QGIS Model Builder 0.8.30 ({\sf Major dams} on {\sf New mesh...}; {\tt --dam-cell-m} and {\tt --lake-cell-m}) refines that \swf\ mesh around lakes with a known control stage. Defaults are 25~m on the embankment and 50~m on the lake. {\sf Build MUT project} points the \swf\ domain at the refined mesh and samples a ground-elevation list at those nodes.
+\item QGIS Model Builder 0.8.40 splits regional and surface-water meshing: {\sf New GWF mesh...} uses a target element size (default 500~m) instead of an interior point count and no longer auto-builds an \swf\ mesh; {\sf New SWF mesh...} folds in streams, lakes and dams (defaults 200~m / 200~m / 50~m) and refines a copy of a built \gwf\ mesh into \fpath{2_mesh/<name>_swf}. {\sf Add streams (CLN)...} is CLN-only. Headless: {\tt --target-element-size-m} on {\tt mesh}, and {\tt swf-mesh} with {\tt --stream-cell-m} / {\tt --lake-cell-m} / {\tt --dam-cell-m}.
+\item QGIS Model Builder 0.8.41: after \swf\ refine, only the model boundary and shore / dam / stream nodes stay fixed; free nodes are Laplacian-smoothed so the \swf\ mesh is not required to conform to parent \gwf\ edges.
+\end{itemize}
+
 \label{changes:2026.000}
 Changes in version 2026.000:
 \begin{itemize}

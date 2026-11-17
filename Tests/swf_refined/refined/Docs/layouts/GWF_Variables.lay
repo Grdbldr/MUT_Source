@@ -1,0 +1,2871 @@
+#!MC 1410
+$!SetStyleBase Factory
+$!Page
+  Name = 'GWF Variables'
+  PaperAttributes
+    {
+    BackgroundColor = White
+    IsTransparent = No
+    OrientPortrait = No
+    ShowGrid = No
+    ShowRuler = No
+    ShowPaper = Yes
+    PaperSize = Letter
+    }
+$!GlobalFrame
+  FrameHeaderHeight = 0.12
+  FrameHeaderFormat = '&(FRAMENAME)'
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 0.2800
+    Y = 6.2500
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Layer'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 4
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = Integer
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 2.9250
+    Y = 6.2500
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 2.9250
+    Y = 6.2500
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!ReadDataSet  '"C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/Docs/layouts/CustomLabels_GWF.dat"'
+  InitialPlotType = Cartesian3D
+  IncludeText = No
+  IncludeGeom = No
+  ReadDataOption = Append
+  ResetStyle = No
+  AssignStrandIDs = Yes
+  VarLoadMode = ByName
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Zone'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 5
+  ColorMapName = 'Sequential - Viridis'
+  DefNumLevels = 1
+  Labels
+    {
+    NumFormat
+      {
+      Formatting = CustomLabel
+      TimeDateFormat = ''
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    XYPos
+      {
+      X = 95
+      }
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    }
+  ColorMapFilter
+    {
+    ContinuousColor
+      {
+      CMin = 0
+      CMax = 2
+      }
+    }
+$!GlobalContour  1
+  ColorMapFilter
+    {
+    ColorMapOverrideActive = Yes
+    ColorMapOverride 1
+      {
+      Include = Yes
+      Color = White
+      StartLevel = 1
+      EndLevel = 2
+      }
+    }
+$!ContourLevels New
+  ContourGroup = 1
+  RawData
+1
+1.5
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 5.5700
+    Y = 6.2500
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 5.5700
+    Y = 6.2500
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Cell Top'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 6
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 8.2150
+    Y = 6.2500
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 8.2150
+    Y = 6.2500
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Cell Bottom'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 7
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 0.2800
+    Y = 4.2400
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 0.2800
+    Y = 4.2400
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Kh'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 8
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 2.9250
+    Y = 4.2400
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 2.9250
+    Y = 4.2400
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Kv'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 9
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 5.5700
+    Y = 4.2400
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 5.5700
+    Y = 4.2400
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Ss'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 10
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 8.2150
+    Y = 4.2400
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 8.2150
+    Y = 4.2400
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Sy'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 11
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 0.2800
+    Y = 2.2300
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 0.2800
+    Y = 2.2300
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Alpha'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 12
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 2.9250
+    Y = 2.2300
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 2.9250
+    Y = 2.2300
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Beta'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 13
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 5.5700
+    Y = 2.2300
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 5.5700
+    Y = 2.2300
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Sr'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 14
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 8.2150
+    Y = 2.2300
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 8.2150
+    Y = 2.2300
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Brooks'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 15
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }
+$!CreateNewFrame
+  XYPos
+    {
+    X = 0.2800
+    Y = 0.2200
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!FrameLayout
+  ShowHeader = Yes
+  HeaderColor = Black
+  XYPos
+    {
+    X = 0.2800
+    Y = 0.2200
+    }
+  Width = 2.5650
+  Height = 1.9300
+$!ReadDataSet  '"STANDARDSYNTAX" "1.0" "FILELIST_DATAFILES" "1" "C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/refined/_buildo.Modflow.GWF.tecplot.szplt"'
+  DataSetReader = 'Tecplot Subzone Data Loader'
+  InitialPlotType = Cartesian3D
+  AssignStrandIDs = Yes
+$!PlotType = Cartesian3D
+$!FrameName = 'GWF Initial head'
+$!ActiveFieldMaps = [1]
+$!ThreeDAxis
+  AspectRatioLimit = 25
+  BoxAspectRatioLimit = 25
+  XDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  YDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+  ZDetail
+    {
+    TickLabel
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    Title
+      {
+        TextShape
+          {
+          FontFamily = 'Helvetica'
+          IsBold = Yes
+          SizeUnits = Point
+          Height = 8
+          }
+      }
+    }
+$!GlobalContour  1
+  Var = 16
+  DefNumLevels = 12
+  Labels
+    {
+    NumFormat
+      {
+        Formatting = BestFloat
+        Precision = 2
+        ShowDecimalsOnWholeNumbers = No
+      }
+    }
+  Legend
+    {
+    Show = Yes
+    AnchorAlignment = TopLeft
+    XYPos
+      {
+      X = 2
+      Y = 88
+      }
+    AutoResize = Yes
+    AutoSizeMaxLimit = 0.25
+    OverlayBarGrid = No
+    Box
+      {
+      BoxType = Filled
+      }
+    HeaderTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    NumberTextShape
+      {
+      FontFamily = 'Helvetica'
+      IsBold = Yes
+      SizeUnits = Frame
+      Height = 2
+      }
+    }
+$!FieldMap  [1]
+  Mesh
+    {
+    Color = Black
+    }
+  Contour
+    {
+    ContourType = Flood
+    Color = Multi
+    UseLightingEffect = Yes
+    }
+  Vector
+    {
+    Color = Black
+    }
+  Scatter
+    {
+    Color = Black
+    }
+  Shade
+    {
+    Color = Custom2
+    }
+  EdgeLayer
+    {
+    Show = Yes
+    Color = Black
+    LineThickness = 0.1
+    }
+  Points
+    {
+    PointsToPlot = SurfaceNodes
+    }
+  Surfaces
+    {
+    SurfacesToPlot = ExposedCellFaces
+    IRange
+      {
+      Max = 1
+      }
+    }
+  VolumeMode
+    {
+    VolumeObjectsToPlot
+      {
+      ShowIsosurfaces = No
+      ShowSlices = No
+      ShowStreamtraces = No
+      }
+    }
+  Effects
+    {
+    LightingEffect = Gouraud
+    }
+$!FieldLayers
+  ShowContour = Yes
+  ShowShade = Yes
+  ShowMesh = No
+  ShowEdge = No
+  UseLightingEffect = Yes
+$!View Fit
+$!GlobalThreeD
+  AxisScaleFact
+    {
+    X = 1
+    Y = 1
+    Z = 3
+    }
+$!View Fit
+$!ThreeDView
+  PsiAngle = 60
+  ThetaAngle = 240
+  AlphaAngle = 0
+$!View Fit
+$!Linking
+  BetweenFrames
+    {
+    Link3DView = Yes
+    }

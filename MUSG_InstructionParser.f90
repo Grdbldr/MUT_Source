@@ -19,7 +19,8 @@ module MUSG_InstructionParser
     use MUSG_StressPeriods
     use MUSG_OutputControl
     use NumericalMesh, only: mesh
-    use MeshGen, only: ReadMeshBIN, ReadGridBuilderMesh, GenerateUniformRectangles, GenerateVariableRectangles
+    use MeshGen, only: ReadMeshBIN, ReadGridBuilderMesh, GenerateUniformRectangles, GenerateVariableRectangles, &
+        GenerateRectanglesInteractive
     
     ! TemplateBuild is in MUSG_Mesh and is called from BuildModflowUSG
     ! For now, we'll keep the mesh generation logic partially in BuildModflowUSG
@@ -126,6 +127,7 @@ module MUSG_InstructionParser
         character(MAX_INST) :: MeshFromGb_CMD = '2d mesh from gb'
         character(MAX_INST) :: GenerateUniformRectangles_CMD = 'generate uniform rectangles'
         character(MAX_INST) :: GenerateVariableRectangles_CMD = 'generate variable rectangles'
+        character(MAX_INST) :: GenerateRectanglesInteractive_CMD = 'generate rectangles interactive'
         
         character(MAX_STR) :: FName
         JustBuilt = .false.
@@ -149,6 +151,11 @@ module MUSG_InstructionParser
             
         else if(index(instruction, GenerateVariableRectangles_CMD) /= 0) then
             call GenerateVariableRectangles(FnumMUT,TMPLT)
+            JustBuilt=.true.
+            ! TemplateBuild will be called from BuildModflowUSG
+
+        else if(index(instruction, GenerateRectanglesInteractive_CMD) /= 0) then
+            call GenerateRectanglesInteractive(FnumMUT,TMPLT)
             JustBuilt=.true.
             ! TemplateBuild will be called from BuildModflowUSG
         end if

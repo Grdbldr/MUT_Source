@@ -122,6 +122,36 @@ def swf_initial_depths(
     return depth
 
 
+def swf_head_and_depth(
+    z_ground: np.ndarray,
+    *,
+    stream_mask: np.ndarray | None = None,
+    lake_water_level: np.ndarray | None = None,
+    stream_depth: float = STREAM_CHANNEL_DEPTH_M,
+    thin_film: float = THIN_FILM_M,
+    max_lake_depth: float = MAX_LAKE_DEPTH_M,
+) -> tuple[np.ndarray, np.ndarray]:
+    """SWF head and depth, one value per node of the mesh the SWF domain uses.
+
+    Lakes use the spill water level. Stream nodes get a channel depth above the bed.
+    Everywhere else is a thin film on the ground elevation.
+    """
+    z_g = np.asarray(z_ground, dtype=float)
+    depth = swf_initial_depths(
+        z_g,
+        stream_mask=stream_mask,
+        lake_water_level=lake_water_level,
+        stream_depth=stream_depth,
+        thin_film=thin_film,
+        max_lake_depth=max_lake_depth,
+    )
+    head = z_g + depth
+    if lake_water_level is not None:
+        wl = np.asarray(lake_water_level, dtype=float)
+        head = np.where(np.isfinite(wl), wl, head)
+    return head, depth
+
+
 def compute_hydro_ic(
     xy: np.ndarray,
     z_ground: np.ndarray,
@@ -167,7 +197,7 @@ def compute_hydro_ic(
     if in_lake.any():
         gwf_head = np.where(in_lake, wl, gwf_head)
     gwf_head = np.maximum(z_b + float(bedrock_eps), gwf_head)
-    swf_depth = swf_initial_depths(
+    swf_head, swf_depth = swf_head_and_depth(
         z_g,
         stream_mask=sm,
         lake_water_level=wl,
@@ -175,9 +205,6 @@ def compute_hydro_ic(
         thin_film=thin_film,
         max_lake_depth=max_lake_depth,
     )
-    # At lakes, SWF head should match the water level (depth already = wl - bed)
-    swf_head = z_g + swf_depth
-    swf_head = np.where(in_lake, wl, swf_head)
     return HydroIC(
         gwf_head=gwf_head,
         swf_depth=swf_depth,

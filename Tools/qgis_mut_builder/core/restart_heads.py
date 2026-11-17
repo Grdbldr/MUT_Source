@@ -1,20 +1,27 @@
 """Starting heads for one built model from the final heads of another.
 
-Reads each domain's GSF cell centres and ``{DOMAIN}_FinalHeads.csv``. When the
-target cell coordinates match the source within 1 mm, heads are copied in cell
-order. Otherwise they are local 3D kriging (32 nearest source cells) with a
-linear trend in every direction that neighbourhood spans, so a finer vertical
-stack is not pulled toward the column average. Results are
-``{DOMAIN}_InitialHeads.csv`` plus a ``! --- restart initial heads ---`` block
-at the end of the target ``_build.mut`` (``initial head from csv file``).
+Reads each domain's cell centres and ``{DOMAIN}_FinalHeads.csv``. Cell centres
+come from the GSF when that file has a mesh body. A run that stops while
+writing the GSF (the file is only the version comment) still has
+``Modflow.<domain>.DomainBIN`` or ``{DOMAIN}_cells.csv`` from the mesh build;
+those are used instead. When the target cell coordinates match the source
+within 1 mm, heads are copied in cell order. Otherwise they are local 3D
+kriging (32 nearest source cells) with a linear trend in every direction that
+neighbourhood spans, so a finer vertical stack is not pulled toward the column
+average. Results are ``{DOMAIN}_InitialHeads.csv``. The target
+``_build.mut`` loads those files from its original initial-condition
+section (``initial head from csv file``), which names the source run.
+A block appended by an older plugin is removed. Earlier instructions
+are replaced, not commented out.
 """
 
 from __future__ import annotations
 
+import struct
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator, Sequence
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -31,7 +38,9 @@ HEAD_REJECT = 1.0e20
 AXIS_EPS_M = 1.0e-2
 NUGGET = 1.0e-10
 KRIGE_CHUNK = 1500
-RESTART_SENTINEL = "! --- restart initial heads ---"
+RESTART_SENTINEL = "! --- initial conditions: starting heads from another run ---"
+# Previous builds used this banner. A second run still replaces that block.
+_OLD_RESTART_SENTINEL = "! --- restart initial heads ---"
 _END_BUILD = "end build modflow usg"
 
 Log = Callable[[str], None]
@@ -176,6 +185,187 @@ def read_gsf_cells(path: Path) -> MeshCells:
             cells[i, 1] = float(tokens[2])
             cells[i, 2] = float(tokens[3])
         return MeshCells(xyz=cells, n_layers=n_layers, n_cells=n_cells, mesh_type=mesh_type)
+
+
+# Intel sequential unformatted, written by SaveDomainBIN (MUSG_DomainCache.f90).
+_DOMAINBIN_MAGIC = 20250341
+
+
+def find_domain_bin(folder: Path, domain: str) -> Path | None:
+    """``Modflow.{domain}.DomainBIN`` in ``folder``, or any ``*.{domain}.DomainBIN``."""
+    domain_l = domain.lower()
+    if not folder.is_dir():
+        return None
+    preferred = f"modflow.{domain_l}.domainbin"
+    suffix = f".{domain_l}.domainbin"
+    preferred_hit: Path | None = None
+    other: Path | None = None
+    for path in folder.iterdir():
+        if not path.is_file():
+            continue
+        name = path.name.lower()
+        if name == preferred:
+            preferred_hit = path
+        elif name.endswith(suffix) and other is None:
+            other = path
+    return preferred_hit or other
+
+
+def _iter_unformatted_records(path: Path) -> Iterator[bytes]:
+    """Records of a Fortran sequential unformatted file (4-byte markers)."""
+    with path.open("rb") as handle:
+        while True:
+            header = handle.read(4)
+            if not header:
+                return
+            if len(header) != 4:
+                raise ValueError(f"Truncated Fortran record header in {path}")
+            (length,) = struct.unpack("<i", header)
+            if length < 0:
+                raise ValueError(f"Unsupported Fortran record marker {length} in {path}")
+            payload = handle.read(length)
+            end = handle.read(4)
+            if len(payload) != length or len(end) != 4:
+                raise ValueError(f"Truncated Fortran record in {path}")
+            (end_length,) = struct.unpack("<i", end)
+            if end_length != length:
+                raise ValueError(f"Fortran record marker mismatch in {path}")
+            yield payload
+
+
+def _next_record(records: Iterator[bytes], path: Path) -> bytes:
+    try:
+        return next(records)
+    except StopIteration:
+        raise ValueError(f"Unexpected end of DomainBIN file {path}") from None
+
+
+def read_domain_bin_cells(path: Path) -> MeshCells:
+    """Cell centres in head order from a MUT ``DomainBIN`` mesh cache.
+
+    ``SaveDomainBIN`` writes one cell record per ``nCells`` after the node,
+    element, zone, and connection blocks. That array is the head order.
+    """
+    records = _iter_unformatted_records(path)
+
+    def nxt() -> bytes:
+        return _next_record(records, path)
+
+    (magic,) = struct.unpack("<i", nxt())
+    if magic != _DOMAINBIN_MAGIC:
+        raise ValueError(f"{path.name} is not a MUT DomainBIN (magic {magic})")
+    nxt()  # domain name
+    mesh_type = nxt().decode("ascii", errors="replace").rstrip()
+    nxt()  # Tecplot element type
+    n_nodes, n_elem, npe, n_layers, n_zones = struct.unpack("<5i", nxt())
+    n_cells, _n_per_cell, _nodelay, _njag = struct.unpack("<4i", nxt())
+    nxt()  # bounding box
+    if n_cells < 1:
+        raise ValueError(f"{path.name} has no cells")
+    if n_nodes < 0 or n_elem < 0 or n_zones < 0 or npe < 0:
+        raise ValueError(f"{path.name} has a negative mesh count")
+    for _ in range(n_nodes):
+        nxt()
+    id_node = nxt()
+    expect = npe * n_elem * 4
+    if len(id_node) != expect:
+        raise ValueError(
+            f"{path.name} node-index block is {len(id_node)} bytes, expected {expect}"
+        )
+    # SaveDomainBIN writes min(4, nNodesPerElement) side triplets per element.
+    n_side = min(4, npe)
+    for _ in range(n_elem):
+        nxt()
+        nxt()
+        nxt()
+        nxt()
+        for _side in range(n_side):
+            nxt()
+    for _ in range(n_zones):
+        nxt()
+        nxt()
+    (n_conn,) = struct.unpack("<i", nxt())
+    if n_conn > 0:
+        nxt()
+        for _ in range(n_conn):
+            nxt()
+    has_tf, n_tf = struct.unpack("<2i", nxt())
+    if has_tf == 1 and n_tf > 0:
+        for _ in range(n_tf):
+            nxt()
+    has_face, _n_faces, _n_npf, _n_fpe, n_host = struct.unpack("<5i", nxt())
+    if has_face == 1:
+        nxt()  # LocalFaceNodes, including when the host count is zero
+        if n_host > 0:
+            for _ in range(n_host):
+                for _field in range(5):
+                    nxt()
+    xyz = np.empty((n_cells, 3), dtype=float)
+    for i in range(n_cells):
+        raw = nxt()
+        if len(raw) != 24:
+            raise ValueError(f"{path.name} cell {i + 1} coordinates are not 3 doubles")
+        xyz[i, 0], xyz[i, 1], xyz[i, 2] = struct.unpack("<3d", raw)
+        nxt()
+        nxt()
+        nxt()
+    return MeshCells(xyz=xyz, n_layers=int(n_layers), n_cells=int(n_cells), mesh_type=mesh_type)
+
+
+def read_cells_csv(path: Path) -> MeshCells:
+    """``x,y,z`` cell centres from ``CellsToQGIS`` (``{DOMAIN}_cells.csv``)."""
+    with path.open(encoding="utf-8-sig", errors="replace") as handle:
+        first = handle.readline()
+    token = first.strip().split(",")[0].strip()
+    skip = 0
+    try:
+        float(token)
+    except ValueError:
+        skip = 1
+    arr = np.loadtxt(path, delimiter=",", skiprows=skip, ndmin=2)
+    arr = np.asarray(arr, dtype=float)
+    if arr.ndim != 2 or arr.shape[1] != 3 or arr.shape[0] < 1:
+        raise ValueError(f"No x,y,z cell coordinates in {path}")
+    return MeshCells(xyz=arr, n_layers=1, n_cells=int(arr.shape[0]), mesh_type="CELLS.CSV")
+
+
+def mesh_for_restart(folder: Path, domain: str, log: Log | None = None) -> MeshCells | None:
+    """Cell centres for ``domain``, or ``None`` when that domain is absent.
+
+    A GSF that is only a comment (mut.exe opened the file, then stopped before
+    the mesh body) is not treated as the mesh. The DomainBIN cache and
+    ``{DOMAIN}_cells.csv`` are the coordinates from the same build.
+    """
+    gsf = find_domain_gsf(folder, domain)
+    gsf_error: str | None = None
+    if gsf is not None:
+        try:
+            return read_gsf_cells(gsf)
+        except ValueError as exc:
+            gsf_error = str(exc)
+    bin_path = find_domain_bin(folder, domain)
+    if bin_path is not None:
+        mesh = read_domain_bin_cells(bin_path)
+        if gsf_error:
+            _log(log, f"{domain}: {gsf.name} has no mesh body; using {bin_path.name}")
+        else:
+            _log(log, f"{domain}: no GSF; using {bin_path.name}")
+        return mesh
+    csv_path = folder / f"{domain}_cells.csv"
+    if csv_path.is_file():
+        mesh = read_cells_csv(csv_path)
+        if gsf_error and gsf is not None:
+            _log(log, f"{domain}: {gsf.name} has no mesh body; using {csv_path.name}")
+        else:
+            _log(log, f"{domain}: no GSF; using {csv_path.name}")
+        return mesh
+    if gsf_error:
+        raise ValueError(
+            f"{domain}: {gsf.name} has no usable mesh body ({gsf_error}). "
+            f"Need Modflow.{domain.lower()}.DomainBIN or {domain}_cells.csv "
+            "from the mesh build."
+        ) from None
+    return None
 
 
 def meshes_identical(source: np.ndarray, target: np.ndarray, atol: float = IDENTICAL_ATOL_M) -> bool:
@@ -367,15 +557,42 @@ def local_krige_heads(
     return out
 
 
-def restart_instructions(domains: list[str], source_name: str) -> str:
-    """``_build.mut`` block that loads the restart CSV files. Later instructions win."""
-    safe = source_name.replace("!", " ").replace("\n", " ").strip() or "source"
+def _safe_comment(text: str) -> str:
+    """One comment fragment: no bangs or line breaks."""
+    cleaned = " ".join(text.replace("!", " ").replace("\r", " ").replace("\n", " ").split())
+    return cleaned or "source"
+
+
+def _domain_comment(item: DomainResult) -> str:
+    name = item.domain.upper()
+    final = f"{name}_FinalHeads.csv"
+    initial = f"{name}_InitialHeads.csv"
+    if item.method == "copy":
+        detail = f"copied {final} (identical cell centres), written to {initial}"
+    else:
+        detail = (
+            f"3D kriging of {final} "
+            f"({item.n_source} source cells -> {item.n_target} target cells), "
+            f"written to {initial}"
+        )
+    return f"    ! {name}: {detail}"
+
+
+def restart_instructions(domains: list[DomainResult], source: Path) -> str:
+    """Original initial-condition section that loads the restart CSV files.
+
+    This is the section Build writes before climate or the steady stress period.
+    It is not an extra block at the end of ``_build.mut``.
+    """
     lines = [
         f"    {RESTART_SENTINEL}",
-        f"    ! source: {safe}",
+        f"    ! Source model: {_safe_comment(source.name)}",
+        f"    ! Source folder: {_safe_comment(source.as_posix())}",
     ]
-    for domain in domains:
-        name = domain.upper()
+    for item in domains:
+        lines.append(_domain_comment(item))
+    for item in domains:
+        name = item.domain.upper()
         lines.append("    active domain")
         lines.append(f"    {name.lower()}")
         if name != "GWF":
@@ -386,11 +603,67 @@ def restart_instructions(domains: list[str], source_name: str) -> str:
     return "\n".join(lines).rstrip() + "\n\n"
 
 
-def patch_build_mut(path: Path, domains: list[str], source_name: str) -> None:
-    """Insert the restart block immediately before ``end build modflow usg``.
+def _comment_body(line: str) -> str:
+    """Text after a leading ``!``, lower case. Empty when the line is not a comment."""
+    stripped = line.strip()
+    if not stripped.startswith("!"):
+        return ""
+    return stripped[1:].strip().lower()
 
-    A previous block that starts with the sentinel is replaced, so running the
-    command again does not duplicate it. Line endings of ``path`` are kept.
+
+def _is_restart_banner(line: str) -> bool:
+    body = _comment_body(line)
+    return "starting heads from another run" in body or "restart initial heads" in body
+
+
+def _section_end(lines: list[str], start: int, limit: int) -> int:
+    """Index of the first line after the section that begins at ``start``."""
+    for j in range(start + 1, limit):
+        stripped = lines[j].strip().lower()
+        if _is_restart_banner(lines[j]):
+            return j
+        if _comment_body(lines[j]).startswith("---"):
+            return j
+        if stripped in ("generate output control file", "sms database", "stress period", _END_BUILD):
+            return j
+    return limit
+
+
+def _find_original_initial_conditions(lines: list[str], limit: int) -> tuple[int, int] | None:
+    """Span of the builder's initial-condition section, ignoring a restart banner."""
+    for i in range(limit):
+        body = _comment_body(lines[i])
+        if "initial conditions" in body and not _is_restart_banner(lines[i]):
+            return i, _section_end(lines, i, limit)
+    return None
+
+
+def _find_restart_banner(lines: list[str], limit: int) -> tuple[int, int] | None:
+    for i in range(limit):
+        if _is_restart_banner(lines[i]):
+            return i, _section_end(lines, i, limit)
+    return None
+
+
+def _insert_before_following_section(lines: list[str], limit: int) -> int:
+    """Where a missing initial-condition section should sit."""
+    for i in range(limit):
+        body = _comment_body(lines[i])
+        stripped = lines[i].strip().lower()
+        if body.startswith("---") and ("climate" in body or "stress period" in body):
+            return i
+        if stripped in ("stress period", "generate output control file", "sms database"):
+            return i
+    return limit
+
+
+def patch_build_mut(path: Path, domains: list[DomainResult], source: Path) -> None:
+    """Replace the original initial-condition section with the restart heads.
+
+    A block appended by an older plugin (before ``end build modflow usg``) is
+    removed. The new section stays in the original slot and earlier instructions
+    are replaced, not commented out. Running the command again replaces that
+    section. Line endings of ``path`` are kept.
     """
     if not domains:
         raise ValueError("No domains to write into _build.mut")
@@ -406,28 +679,24 @@ def patch_build_mut(path: Path, domains: list[str], source_name: str) -> None:
             end_idx = i
     if end_idx is None:
         raise ValueError(f"{path} has no '{_END_BUILD}'")
-    sent_idx = None
-    for i in range(end_idx):
-        if RESTART_SENTINEL in lines[i]:
-            sent_idx = i
-    if sent_idx is not None:
-        lines = lines[:sent_idx] + lines[end_idx:]
-        end_idx = sent_idx
-    lines.insert(end_idx, restart_instructions(domains, source_name))
+    block = restart_instructions(domains, source)
+    if not block.endswith("\n"):
+        block += "\n"
+    original = _find_original_initial_conditions(lines, end_idx)
+    banner = _find_restart_banner(lines, end_idx)
+    if original is not None and banner is not None and banner[0] >= original[1]:
+        lines = lines[: banner[0]] + lines[banner[1] :]
+        end_idx -= banner[1] - banner[0]
+        original = (original[0], min(original[1], end_idx))
+        banner = None
+    if original is not None:
+        lines = lines[: original[0]] + [block] + lines[original[1] :]
+    elif banner is not None:
+        lines = lines[: banner[0]] + [block] + lines[banner[1] :]
+    else:
+        at = _insert_before_following_section(lines, end_idx)
+        lines.insert(at, block)
     path.write_bytes("".join(lines).replace("\n", newline).encode("utf-8"))
-
-
-def _load_source_heads(folder: Path, domain: str, gsf: Path) -> tuple[MeshCells, np.ndarray]:
-    heads_path = find_final_heads(folder, domain)
-    if heads_path is None:
-        raise ValueError(f"{domain} grid {gsf.name} has no {domain}_FinalHeads.csv in {folder}")
-    mesh = read_gsf_cells(gsf)
-    heads = read_heads_csv(heads_path)
-    if heads.size != mesh.n_cells:
-        raise ValueError(
-            f"{domain} head count {heads.size} does not match {mesh.n_cells} cells in {gsf.name}"
-        )
-    return mesh, heads
 
 
 def restart_from_run(
@@ -438,8 +707,18 @@ def restart_from_run(
     log: Log | None = None,
     progress: Progress | None = None,
     is_canceled: Cancel | None = None,
+    domains: Sequence[str] | None = None,
+    required: Sequence[str] | None = None,
+    patch: bool = True,
 ) -> RestartResult:
-    """Write target starting-head CSVs from a completed run and patch ``_build.mut``."""
+    """Write target starting-head CSVs from a completed run.
+
+    ``domains`` limits which domains are attempted (default: GWF, SWF and CLN).
+    Each name in ``required`` must transfer; other missing domains are skipped.
+    When ``patch`` is true, the target ``_build.mut`` original initial-condition
+    section is replaced with these heads. Build passes ``patch=False`` and writes
+    that section itself.
+    """
     source = Path(source)
     target = Path(target)
     if not source.is_dir():
@@ -447,38 +726,69 @@ def restart_from_run(
     if not target.is_dir():
         raise ValueError(f"Target model folder does not exist: {target}")
     build_mut = target / "_build.mut"
-    if not build_mut.is_file():
+    if patch and not build_mut.is_file():
         raise ValueError(f"Target has no _build.mut: {build_mut}")
     if neighbors < 1:
         raise ValueError(f"neighbors must be >= 1, got {neighbors}")
+    wanted = tuple(name.upper() for name in domains) if domains is not None else DOMAINS
+    must = {name.upper() for name in required} if required is not None else set()
+    unknown = [name for name in wanted if name not in DOMAINS]
+    if unknown:
+        raise ValueError(f"Unknown domain(s) {unknown}; expected one of {DOMAINS}")
 
     _log(log, f"Source: {source}")
     _log(log, f"Target: {target}")
     jobs: list[tuple[str, MeshCells, np.ndarray, MeshCells, str]] = []
-    for domain in DOMAINS:
+    skip_notes: list[str] = []
+    for domain in wanted:
         _canceled(is_canceled)
-        src_gsf = find_domain_gsf(source, domain)
-        tgt_gsf = find_domain_gsf(target, domain)
-        src_heads = find_final_heads(source, domain)
-        if src_gsf is None and tgt_gsf is None:
+        src_heads_path = find_final_heads(source, domain)
+        src_mesh = mesh_for_restart(source, domain, log)
+        tgt_mesh = mesh_for_restart(target, domain, log)
+        if src_mesh is None and tgt_mesh is None:
+            if domain in must:
+                raise ValueError(
+                    f"Starting heads could not be written for {domain}, which this build includes. "
+                    f"Need source Modflow.{domain.lower()}.gsf + {domain}_FinalHeads.csv and "
+                    f"target Modflow.{domain.lower()}.gsf (run mut.exe on the target first)."
+                )
             continue
-        if src_gsf is None or src_heads is None or tgt_gsf is None:
+        if src_mesh is None or src_heads_path is None or tgt_mesh is None:
             missing = []
-            if src_gsf is None:
-                missing.append(f"source {domain} grid")
-            if src_heads is None:
+            if src_mesh is None:
+                missing.append(f"source Modflow.{domain.lower()}.gsf (or *.{domain.lower()}.gsf)")
+            if src_heads_path is None:
                 missing.append(f"source {domain}_FinalHeads.csv")
-            if tgt_gsf is None:
-                missing.append(f"target {domain} grid")
-            _log(log, f"{domain}: skipped ({', '.join(missing)})")
+            if tgt_mesh is None:
+                missing.append(
+                    f"target Modflow.{domain.lower()}.gsf (run mut.exe on the target first)"
+                )
+            note = f"{domain}: skipped — missing {'; '.join(missing)}"
+            if domain in must:
+                raise ValueError(
+                    f"Starting heads could not be written for {domain}, which this build includes. {note}"
+                )
+            skip_notes.append(note)
+            _log(log, note)
             continue
-        src_mesh, heads = _load_source_heads(source, domain, src_gsf)
-        tgt_mesh = read_gsf_cells(tgt_gsf)
+        heads = read_heads_csv(src_heads_path)
+        if heads.size != src_mesh.n_cells:
+            raise ValueError(
+                f"{domain} head count {heads.size} does not match "
+                f"{src_mesh.n_cells} cells in {src_heads_path.name}"
+            )
         method = "copy" if meshes_identical(src_mesh.xyz, tgt_mesh.xyz) else "krige"
         jobs.append((domain, src_mesh, heads, tgt_mesh, method))
 
     if not jobs:
-        raise ValueError(f"No domain has a grid and final heads in {source} and a grid in {target}")
+        detail = "; ".join(skip_notes) if skip_notes else (
+            "neither folder has a GWF/SWF/CLN GSF"
+        )
+        raise ValueError(
+            "No domain can transfer heads. Need source "
+            "Modflow.<domain>.gsf + <DOMAIN>_FinalHeads.csv and target "
+            f"Modflow.<domain>.gsf (after a successful mut.exe build). {detail}"
+        )
 
     total = sum(max(job[3].n_cells, 1) if job[4] == "krige" else 1 for job in jobs)
     done = 0.0
@@ -536,6 +846,7 @@ def restart_from_run(
         if progress is not None:
             progress(100.0 * done / total)
 
-    patch_build_mut(build_mut, [item.domain for item in results], source.name)
-    _log(log, f"Updated {build_mut.name} ({', '.join(item.domain for item in results)})")
+    if patch:
+        patch_build_mut(build_mut, results, source)
+        _log(log, f"Updated {build_mut.name} ({', '.join(item.domain for item in results)})")
     return RestartResult(source=source, target=target, domains=results, build_mut=build_mut)

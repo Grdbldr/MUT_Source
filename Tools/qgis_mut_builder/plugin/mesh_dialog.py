@@ -1,4 +1,4 @@
-"""'New mesh...' dialog: fixed boundary points, free interior points and a Delaunay triangle mesh for MUT."""
+"""'New GWF mesh...' dialog: fixed boundary points, free interior lattice and a Delaunay triangle mesh for MUT."""
 
 from __future__ import annotations
 
@@ -53,19 +53,20 @@ class MeshDialog(QDialog):
     def __init__(self, iface) -> None:
         super().__init__(iface.mainWindow())
         self.iface = iface
-        self.setWindowTitle("MUT Model Builder: new mesh")
+        self.setWindowTitle("MUT Model Builder: new GWF mesh")
         self.resize(720, 560)
         self.project: Project | None = None
         self.task: MeshTask | None = None
 
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "Builds a 2D Delaunay triangle mesh of the regional model area (<tt>2_mesh/&lt;name&gt;/</tt>). "
-            "Points on the model boundary and optional user points are <b>fixed</b>; interior points are evenly "
-            "spaced and <b>free</b> to move during smoothing. Pick an existing mesh name from the list to reuse "
-            "its settings, or type a new name. For rivers use <b>Add streams...</b> after the mesh is built. "
-            "MUT reads the mesh with <tt>2d mesh from gb</tt>; with <tt>nodal control volumes</tt> each point "
-            "becomes a MODFLOW cell."
+            "Builds a 2D Delaunay triangle mesh of the regional model area (<tt>2_mesh/&lt;name&gt;/</tt>) for "
+            "<b>GWF</b>. Points on the model boundary and optional user points are <b>fixed</b>; interior points "
+            "(and later stream nodes that are not on the boundary) are <b>free</b> to move during smoothing. "
+            "Pick an existing mesh name from the list to reuse its settings, or type a new name. "
+            "For surface-water refinement (streams, lakes, dams) use <b>New SWF mesh...</b> after this mesh is built. "
+            "For a 1-D CLN network use <b>Add streams (CLN)...</b>. MUT reads the mesh with <tt>2d mesh from gb</tt>; "
+            "with <tt>nodal control volumes</tt> each point becomes a MODFLOW cell."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -94,9 +95,11 @@ class MeshDialog(QDialog):
             "boundary detail smaller than this (the mesh outline then stays within this distance of the boundary)."
         )
         form.addRow("Boundary simplification", self.tolerance)
-        self.points = _int_spin(1, 5_000_000, 5000, 500)
-        self.points.setToolTip("Approximate number of free points on a hexagonal lattice inside the boundary")
-        form.addRow("Interior points", self.points)
+        self.target_size = _spin(1, 100000, 500, 1, " m", 50)
+        self.target_size.setToolTip(
+            "Target spacing of free points on a hexagonal lattice inside the boundary (default 500 m)"
+        )
+        form.addRow("Target element size", self.target_size)
         self.layer = QgsMapLayerComboBox()
         self.layer.setFilters(QgsMapLayerProxyModel.Filter.PointLayer)
         self.layer.setAllowEmptyLayer(True, "(none)")
@@ -113,13 +116,13 @@ class MeshDialog(QDialog):
             "(default 1 cm). Fixed nodes never move; the mesh is re-triangulated each pass."
         )
         form.addRow("Smoothing tolerance", self.smooth_tol)
-        self.smooth_max = _int_spin(1, 10, 10)
+        self.smooth_max = _int_spin(1, 100, 10)
         self.smooth_max.setToolTip(
-            "Maximum smoothing passes (1–10). Stops earlier if the tolerance is met."
+            "Maximum smoothing passes (1–100). Stops earlier if the tolerance is met."
         )
         form.addRow("Max smoothing passes", self.smooth_max)
         layout.addLayout(form)
-        for box in (self.spacing, self.points, self.tolerance):
+        for box in (self.spacing, self.target_size, self.tolerance):
             box.valueChanged.connect(self.show_preview)
 
         self.summary = QLabel("Open a project file.")
@@ -158,6 +161,8 @@ class MeshDialog(QDialog):
 
     def append(self, text: str) -> None:
         self.log.appendPlainText(text)
+        # Worker-thread log signals are queued; flush so the user sees the line while work continues.
+        QgsApplication.processEvents()
 
     def mesh_name(self) -> str:
         return self.name.currentText().strip()
@@ -196,10 +201,16 @@ class MeshDialog(QDialog):
             remember_name("mesh_last", name)
         spec = self.project.get_mesh(name) if self.project and name else None
         if spec is not None:
+            size = spec.target_element_size_m
+            if size <= 0.0:
+                try:
+                    size = preview(self.project, spec)["interior_spacing_m"]
+                except (RuntimeError, ValueError):
+                    size = 500.0
             for box, value in (
                 (self.spacing, spec.boundary_spacing_m),
                 (self.tolerance, spec.boundary_tolerance_m),
-                (self.points, spec.interior_points),
+                (self.target_size, size),
                 (self.smooth_tol, spec.smoothing_tolerance_m),
                 (self.smooth_max, spec.smoothing_iterations),
             ):
@@ -216,7 +227,7 @@ class MeshDialog(QDialog):
             name=self.mesh_name() or "mesh",
             boundary_spacing_m=self.spacing.value(),
             boundary_tolerance_m=self.tolerance.value(),
-            interior_points=self.points.value(),
+            target_element_size_m=self.target_size.value(),
             smoothing_iterations=self.smooth_max.value(),
             smoothing_tolerance_m=self.smooth_tol.value(),
             fixed_points_file=self.file.filePath().strip() or (existing.fixed_points_file if existing else ""),
@@ -235,7 +246,7 @@ class MeshDialog(QDialog):
                 name=existing.name,
                 boundary_spacing_m=self.spacing.value(),
                 boundary_tolerance_m=self.tolerance.value(),
-                interior_points=self.points.value(),
+                target_element_size_m=self.target_size.value(),
                 smoothing_iterations=self.smooth_max.value(),
                 smoothing_tolerance_m=self.smooth_tol.value(),
                 fixed_points_file=self.file.filePath().strip() or existing.fixed_points_file,
@@ -259,8 +270,8 @@ class MeshDialog(QDialog):
         boundary = self.project.boundary_name or ("model boundary" if self.project.has_boundary else "regional square")
         self.summary.setText(
             f"<b>{self.project.name}</b>: {boundary}, {p['area_km2']:,.2f} km2.<br>"
-            f"About {p['boundary_points']:,} fixed boundary points and {self.points.value():,} free interior points "
-            f"(spacing about {p['interior_spacing_m']:,.0f} m), {p['total_points']:,} nodes in total; "
+            f"About {p['boundary_points']:,} fixed boundary points and ~{p['interior_points']:,} free interior "
+            f"points at target spacing {p['interior_spacing_m']:,.0f} m, {p['total_points']:,} nodes in total; "
             f"shortest boundary side {p['shortest_boundary_side_m']:,.0f} m.<br>"
             f"Meshes: {existing}."
             + (
@@ -327,11 +338,13 @@ class MeshDialog(QDialog):
         if not ok or task.result is None:
             self.append(task.error or "Mesh build failed.")
             return
+        self.append("Updating QGIS map layers…")
         populate_mesh(QgsProject.instance(), task.project, task.spec)
         try:
             self.append(refresh_qgz(task.project))
         except (RuntimeError, OSError, ValueError) as exc:
             self.append(str(exc))
+        self.append("Updating QGIS project file…")
         bind_open_qgz(task.project)
         self.project = task.project
         remember_name("mesh_last", task.spec.name)

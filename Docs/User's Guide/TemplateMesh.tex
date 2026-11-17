@@ -133,12 +133,13 @@ To generate uniform 2D rectangular element template meshes\footnote{See for exam
     {\index{generate uniform rectangles}
     \squish
     \begin{enumerate}
-    \item \rnum{xLength}[L], \inum{nRectX}  Domain length and number of rectangles in the $x$-direction
-    \item \rnum{yLength}[L], \inum{nRectY}  Domain length and number of rectangles in the $y$-direction
+    \item \rnum{xLength}[L], \inum{nRectX}, \rnum{xOffset}[L]  Domain length, number of rectangles, and origin in the $x$-direction
+    \item \rnum{yLength}[L], \inum{nRectY}, \rnum{yOffset}[L]  Domain length, number of rectangles, and origin in the $y$-direction
     \end{enumerate}
-    A 2D finite-element mesh composed of uniform rectangular elements will be generated. In this case, the
-    grid is formed by subdividing the domain in the $x$-direction into \inum{nRectX} rectangles, each of length
-    \rnum{xLength}/\inum{nRectX}. The domain is subdivided in a similar fashion in the $y$-direction, using the second set of input parameters.
+    A 2D finite-element mesh composed of uniform rectangular elements will be generated.
+    Nodes run from \rnum{xOffset} to \rnum{xOffset}+\rnum{xLength}, and from \rnum{yOffset} to \rnum{yOffset}+\rnum{yLength}.
+    The origin may be negative.
+    Each rectangle is \rnum{xLength}/\inum{nRectX} long and \rnum{yLength}/\inum{nRectY} wide.
     }
 
 To generate variable 2D rectangular element template meshes use this instruction:
@@ -154,6 +155,30 @@ To generate variable 2D rectangular element template meshes use this instruction
     \end{enumerate}
     A 2D finite-element mesh composed of variably-sized rectangular elements will be generated. In this case, the
     grid is formed by subdividing the domain in the $x$-direction into \inum{nx}-1 rectangles, each of variable length. The domain is subdivided in a similar fashion in the $y$-direction, using the second set of input parameters.
+    Coordinates may be negative. Both lists must be strictly increasing so that each element area is positive.
+    }
+
+\filbreak
+To generate graded 2D rectangular element template meshes use this instruction:
+
+\ins{generate rectangles interactive}
+    {\index{generate rectangles interactive}
+    \squish
+    \begin{enumerate}
+    \item {\tt extents}\\
+        \rnum{xmin}[L], \rnum{xmax}[L]\\
+        \rnum{ymin}[L], \rnum{ymax}[L]\\
+        These four stations are always included.
+    \item {\tt xgrade}, repeated as needed\\
+        \rnum{x1}[L], \rnum{x2}[L], \rnum{dxStart}[L], \rnum{xFactor}, \rnum{dxMax}[L]\\
+        First station, last station, first step, stretch factor, and maximum step.
+    \item {\tt ygrade}\\
+        The same five values for the $y$-direction.
+    \end{enumerate}
+
+    The block ends with a line whose first word is {\tt end}.
+    Each grade walks from the first station toward the second. The first step is the start size. Later steps are multiplied by the stretch factor and are not larger than the maximum step. A station that would reach or pass the end is not added. A reverse grade, with the first station greater than the second, walks backward.
+    After every row, each axis is sorted and stations closer than 0.0001 length units are merged. Both axes must then contain at least two strictly increasing coordinates. The rectangles are built in the same way as {\sf generate variable rectangles}: row-major nodes, zone 1, and element $z = 0$.
     }
 
 %\includegraphics[width=.15\textwidth]{ModelDevelopment} \textit{Do we have a working quadtree example to add here as an option.}

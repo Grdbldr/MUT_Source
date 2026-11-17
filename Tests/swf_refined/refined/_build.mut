@@ -1,0 +1,78 @@
+build modflow usg
+
+    nodal control volumes
+    2d mesh from gb
+    coarse
+
+    generate swf domain
+    swf mesh from gb
+    fine
+        top elevation
+            elevation constant
+            10.0
+        end top elevation
+    end generate swf domain
+
+    generate layered gwf domain
+        top elevation
+            elevation constant
+            10.0
+        end top elevation
+        new layer
+            layer name
+            Top layer
+            uniform sublayering
+            1
+            elevation constant
+            0.0
+        end new layer
+    end generate layered gwf domain
+
+    gwf materials database
+    GWF.csv
+    active domain
+    gwf
+        choose all cells
+        chosen cells use gwf material number
+        4
+        gwf initial head
+        9.0
+
+    swf materials database
+    SWF.csv
+    active domain
+    swf
+        choose all zones
+        chosen zones use swf material number
+        2
+        choose all cells
+        swf initial depth
+        0.1
+
+    stress period
+        type
+        TR
+        duration
+        0.001
+        deltat
+        0.001
+        tminat
+        0.001
+        tmaxat
+        0.001
+        tadjat
+        1.1
+        tcutat
+        2.0
+    end stress period
+
+    generate output control file
+      0.001
+    end generate output control file
+
+    sms database
+    SMS.csv
+    sms parameter set number
+    1
+
+end build modflow usg

@@ -1,0 +1,5 @@
+Title = "TMPLT "
+variables="X","Y","Z"
+ZONE i=       2, t="TMPLT Circle Centres", datapacking=point
+    70.71067811865476         29.28932188134525         0.000000000000000    
+    29.28932188134525         70.71067811865476         0.000000000000000    

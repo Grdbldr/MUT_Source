@@ -152,7 +152,8 @@ class MutForcing(unittest.TestCase):
         times = average_oc_times(1.0e7)
         self.assertEqual(times, list(AVERAGE_OC_TIMES))
         self.assertEqual(times[0], "1e-4")
-        self.assertEqual(times[-1], "10000")
+        self.assertEqual(times[-1], "1e7")
+        self.assertIn("1e6", times)
         self.assertEqual(average_oc_times(), list(AVERAGE_OC_TIMES))
 
     def test_constant_arcascii(self):
@@ -194,12 +195,12 @@ class MutForcing(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertIn("stress period", text)
             self.assertIn("TR", text)
-            self.assertAlmostEqual(AVERAGE_SPINUP_DAYS, 10000.0)
+            self.assertAlmostEqual(AVERAGE_SPINUP_DAYS, 1.0e7)
             self.assertIn(f"{AVERAGE_SPINUP_DAYS:.1f}", text)
             self.assertIn("tmaxat", text)
             self.assertIn("tadjat", text)
             self.assertAlmostEqual(AVERAGE_ATS_TADJAT, 1.1)
-            self.assertAlmostEqual(AVERAGE_ATS_TMAXAT_DAYS, 60.0)
+            self.assertAlmostEqual(AVERAGE_ATS_TMAXAT_DAYS, 1.0e6)
             self.assertRegex(
                 text,
                 rf"tmaxat\n\s+{AVERAGE_ATS_TMAXAT_DAYS:.1f}\n\s+tadjat\n\s+{AVERAGE_ATS_TADJAT:.1f}\n",
@@ -225,7 +226,7 @@ class MutForcing(unittest.TestCase):
             self.assertIn("R.nchos.Outlet", text)
             self.assertNotIn("Stream level", text)
             self.assertIn("Observed outlet Q", text)
-            self.assertIn("fixed KURT-style duration", text)
+            self.assertIn("fixed duration", text)
             self.assertNotIn("L^2*Sy/T", text)
             self.assertNotIn("10 x", text)
 
@@ -318,6 +319,91 @@ class FlowsHelpers(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match["id"], "B")
         self.assertLess(match["distance_km"], 5.0)
+
+    def test_downstream_gauge_and_recharge(self):
+        from core.flows import (
+            downstream_gauge,
+            gauge_recharge_m_per_d,
+            m_per_d_to_mm_per_yr,
+            mm_per_yr_to_m_per_d,
+        )
+
+        flows = {
+            "gauges": [
+                {"station_id": "small", "lta": {"mean_m3s": 0.2}},
+                {"station_id": "main", "agency": "eccc", "station_name": "Laurel", "lta": {"mean_m3s": 1.5}},
+                {"station_id": "dry", "lta": {"mean_m3s": 0.0}},
+                {"station_id": "missing", "lta": {}},
+            ]
+        }
+        gauge = downstream_gauge(flows)
+        self.assertIsNotNone(gauge)
+        self.assertEqual(gauge["station_id"], "main")
+        self.assertIsNone(downstream_gauge({"gauges": []}))
+        self.assertIsNone(downstream_gauge(None))
+        self.assertAlmostEqual(gauge_recharge_m_per_d(1.0, 86400.0), 1.0)
+        self.assertAlmostEqual(m_per_d_to_mm_per_yr(1.0), 365250.0)
+        self.assertAlmostEqual(mm_per_yr_to_m_per_d(365250.0), 1.0)
+
+    def test_uniform_recharge_instructions(self):
+        notes = [
+            "Downstream gauge ECCC 02GA003 (Laurel Creek), mean Q=1 m3/s",
+            "A_mesh=86400.000 m2; uniform recharge=1.00000000 m/d",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            swf_path = Path(tmp) / "swf.instructions"
+            write_climate_forcing_instructions(
+                swf_path,
+                mode="gauge",
+                monthly=[],
+                lta={},
+                include_swf=True,
+                outlet_rel="..\\..\\2_mesh\\R\\R.nchos.Outlet",
+                observed_notes=[],
+                uniform_rate=1.0,
+                rate_notes=notes,
+            )
+            text = swf_path.read_text(encoding="utf-8")
+            self.assertIn("TR", text)
+            self.assertIn(f"{AVERAGE_SPINUP_DAYS:.1f}", text)
+            self.assertIn("Downstream gauge ECCC 02GA003", text)
+            self.assertIn("A_mesh=86400.000", text)
+            self.assertRegex(text, r"swf recharge\n\s+1\.00000000\n\s+4\n")
+            self.assertIn("swf critical depth", text)
+            self.assertIn("R.nchos.Outlet", text)
+            self.assertNotIn("cln gstr", text)
+            self.assertNotIn("gwf evt", text)
+            self.assertNotIn("Stream level", text)
+
+            gwf_path = Path(tmp) / "gwf.instructions"
+            write_climate_forcing_instructions(
+                gwf_path,
+                mode="specified",
+                monthly=[],
+                lta={},
+                include_swf=False,
+                outlet_rel=None,
+                observed_notes=[],
+                uniform_rate=0.001,
+                rate_notes=["Specified uniform recharge=0.00100000 m/d (365.25 mm/yr) over the entire domain"],
+            )
+            gwf = gwf_path.read_text(encoding="utf-8")
+            self.assertIn("Specified recharge", gwf)
+            self.assertRegex(gwf, r"gwf recharge\n\s+0\.00100000\n\s+1\n")
+            self.assertNotIn("swf recharge", gwf)
+            self.assertNotIn("cln gstr", gwf)
+            self.assertIn(f"{AVERAGE_SPINUP_DAYS:.1f}", gwf)
+
+            with self.assertRaises(ValueError):
+                write_climate_forcing_instructions(
+                    Path(tmp) / "bad.instructions",
+                    mode="gauge",
+                    monthly=[],
+                    lta={},
+                    include_swf=True,
+                    outlet_rel=None,
+                    observed_notes=[],
+                )
 
 
 if __name__ == "__main__":

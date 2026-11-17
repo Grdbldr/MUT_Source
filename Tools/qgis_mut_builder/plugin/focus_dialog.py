@@ -136,9 +136,10 @@ class FocusAreaDialog(QDialog):
         "feature": "Feature in the regional area (e.g. a wetland or lake) and its local watershed",
     }
 
-    def __init__(self, iface) -> None:
-        super().__init__(iface.mainWindow())
+    def __init__(self, iface, embedded: bool = False) -> None:
+        super().__init__(None if embedded else iface.mainWindow())
         self.iface = iface
+        self.embedded = embedded
         self.canvas = iface.mapCanvas()
         self.setWindowTitle("MUT Model Builder: new focus area")
         self.resize(760, 760)
@@ -164,6 +165,7 @@ class FocusAreaDialog(QDialog):
         layout.addWidget(intro)
 
         form = QFormLayout()
+        self.file_form = form
         self.yaml = QgsFileWidget()
         self.yaml.setFilter("Project files (*.yaml *.yml)")
         self.yaml.fileChanged.connect(self.load_project)
@@ -256,12 +258,30 @@ class FocusAreaDialog(QDialog):
         self.outlet_marker.setIconSize(12)
         self.outlet_marker.setPenWidth(3)
         self.outlet_marker.hide()
-        self.finished.connect(self._on_finished)
+        if embedded:
+            self._hide_file_row()
+        else:
+            self.finished.connect(self._on_finished)
 
-        start = self.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/focus_project", "", type=str)
+        start = None if embedded else (
+            self.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/focus_project", "", type=str)
+        )
         if start and Path(start).is_file():
             self.yaml.setFilePath(str(start))
         self.update_buttons()
+
+    def _hide_file_row(self) -> None:
+        self.yaml.hide()
+        label = self.file_form.labelForField(self.yaml)
+        if label is not None:
+            label.hide()
+
+    def raise_(self) -> None:  # noqa: A003
+        host = getattr(self, "host", None)
+        if host is not None:
+            host.raise_()
+            return
+        super().raise_()
 
     def _on_finished(self, _result: int = 0) -> None:
         self.persist_settings()
@@ -367,8 +387,8 @@ class FocusAreaDialog(QDialog):
             return
         if not (project.surfaces_dir / "ground_top.tif").exists():
             self.summary.setText(
-                f"{project.name}: the regional ground surface has not been built yet. Run the regional model first "
-                "('New hydrogeological model...')."
+                f"{project.name}: the regional ground surface has not been built yet. "
+                "Build it under Groundwater Flow, Defining the Top Elevation."
             )
             self.update_buttons()
             return

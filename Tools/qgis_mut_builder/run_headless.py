@@ -9,13 +9,15 @@
     python-qgis-ltr.bat run_headless.py focus-search C:\\Work\\Site\\project.yaml "Luther Marsh"
     python-qgis-ltr.bat run_headless.py focus-add C:\\Work\\Site\\project.yaml --name Luther --feature "Luther Marsh"
     python-qgis-ltr.bat run_headless.py focus-run C:\\Work\\Site\\project.yaml --name Luther
-    python-qgis-ltr.bat run_headless.py mesh C:\\Work\\Site\\project.yaml --name Regional --spacing-m 300 --points 5000
+    python-qgis-ltr.bat run_headless.py mesh C:\\Work\\Site\\project.yaml --name Regional --spacing-m 300 --target-element-size-m 500
     python-qgis-ltr.bat run_headless.py streams C:\\Work\\Site\\project.yaml --name Regional --stream-levels 3
     python-qgis-ltr.bat run_headless.py mesh C:\\Work\\Site\\project.yaml --name Regional --streams auto --stream-mode cln
     python-qgis-ltr.bat run_headless.py mesh C:\\Work\\Site\\project.yaml --name Regional --streams auto --stream-mode mapped
     python-qgis-ltr.bat run_headless.py mesh C:\\Work\\Site\\project.yaml --name Regional --streams auto --stream-mode embedded
+    python-qgis-ltr.bat run_headless.py swf-mesh C:\\Work\\Site\\project.yaml --name Regional --stream-cell-m 200 --lake-cell-m 200 --dam-cell-m 50
     python-qgis-ltr.bat run_headless.py build C:\\Work\\Site\\project.yaml --mesh Regional --name Regional
     python-qgis-ltr.bat run_headless.py build C:\\Work\\Site\\project.yaml --mesh Regional --name Regional --climate average
+    python-qgis-ltr.bat run_headless.py dams C:\\Work\\Site\\project.yaml
     python-qgis-ltr.bat run_headless.py restart-heads --source C:\\Work\\Site\\3_models\\Coarse --target C:\\Work\\Site\\3_models\\Fine
     python-qgis-ltr.bat run_headless.py run C:\\Work\\Site\\project.yaml --climate-retrieval on
 
@@ -32,15 +34,19 @@ Without --lat/--lon the project location is the boundary centroid.
 ``run`` and ``focus-run`` refuse grids above 250 million cells before downloading unless --allow-large-grid is given.
 ``focus-search`` lists features inside the regional area; ``focus-add`` defines a focus area (rectangle, vector
 file, or a feature and its local watershed) without downloading; ``focus-run`` builds its ~1 m ground surface.
-``mesh`` builds a 2D Delaunay triangle mesh (fixed boundary and --fixed-points nodes, about --points free interior
-nodes) and writes Grid Builder files for MUT's ``2d mesh from gb`` under 2_mesh/<name>. Laplacian smoothing always
-runs on remeshes until free-node moves fall below ``--smooth-tol-m`` (default 0.01 m) or ``--smooth-max`` passes
-(default 10). With ``--streams`` (default ``--stream-mode cln``) it keeps the built mesh and writes
-``Streams_CLN.xyzList``; use ``--stream-mode mapped`` to keep the mesh and write SWF ``.nchos`` (no CLN), or
-``--stream-mode embedded`` to rebuild with fixed stream nodes. ``streams`` only finds and ranks them into a preview
-GeoPackage. ``build`` writes ``3_models/<name>/_build.mut``, ``_post.mut`` and elevation list files.
-``restart-heads`` does not use a project.yaml: it copies or 3D-kriges final heads from a
-completed model folder onto another built model and patches that model's ``_build.mut``.
+``mesh`` builds a regional GWF 2D Delaunay triangle mesh (fixed boundary and --fixed-points nodes, hexagonal
+interior at ``--target-element-size-m``, default 500 m; legacy ``--points`` still converts to a spacing) and writes
+Grid Builder files for MUT's ``2d mesh from gb`` under 2_mesh/<name>. Laplacian smoothing always runs on remeshes
+until free-node moves fall below ``--smooth-tol-m`` (default 0.01 m) or ``--smooth-max`` passes (default 10).
+With ``--streams`` (default ``--stream-mode cln``) it keeps the built mesh and writes ``Streams_CLN.xyzList``;
+use ``--stream-mode mapped`` to keep the mesh and write SWF ``.nchos`` (no CLN), or ``--stream-mode embedded``
+to rebuild with embedded stream edges (stream nodes free unless on the boundary). ``streams`` only finds and ranks
+them into a preview GeoPackage. ``swf-mesh`` refines a built GWF mesh into ``2_mesh/<name>_swf`` using stream /
+lake / dam cell sizes (defaults 200 / 200 / 50 m). ``build`` writes ``3_models/<name>/_build.mut``, ``_post.mut``
+and elevation list files. ``dams`` finds dams, weirs and lock gates inside the model boundary and writes
+``1_data/dams/control_structures.geojson``. ``restart-heads`` does not use a project.yaml: it copies or 3D-kriges final heads from a
+completed model folder onto another built model and rewrites that model's original initial-condition section.
+``build --initial-heads restart --restart-source`` writes the same section while building ``_build.mut``.
 Set OPENTOPOGRAPHY_API_KEY to enable the OpenTopography fallbacks.
 """
 
@@ -131,11 +137,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _large_grid_arg(fr)
     _lake_args(fr)
 
-    me = sub.add_parser("mesh", help="Build a 2D Delaunay triangle mesh of the model area for MUT")
+    me = sub.add_parser("mesh", help="Build a regional GWF 2D Delaunay triangle mesh of the model area for MUT")
     me.add_argument("yaml", type=Path)
     me.add_argument("--name", required=True, help="Mesh name")
     me.add_argument("--spacing-m", type=float, default=300.0, help="Boundary point spacing (default 300 m)")
-    me.add_argument("--points", type=int, default=5000, help="Number of interior points (default 5000)")
+    me.add_argument(
+        "--target-element-size-m",
+        type=float,
+        default=None,
+        help="Interior hexagonal lattice spacing in metres (default 500; overrides --points)",
+    )
+    me.add_argument(
+        "--points",
+        type=int,
+        default=None,
+        help="Legacy: approximate interior point count (converted to a spacing when --target-element-size-m is omitted)",
+    )
     me.add_argument(
         "--simplify-m",
         type=float,
@@ -155,7 +172,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=10,
         dest="smooth_max",
-        help="Maximum Laplacian smoothing passes on free nodes (default 10, capped at 10)",
+        help="Maximum Laplacian smoothing passes on free nodes (default 10, capped at 100)",
     )
     me.add_argument("--preview", action="store_true", help="Only report the estimated spacing and point counts")
     me.add_argument("--no-qgz", action="store_true", help="Skip rewriting the .qgz QGIS project")
@@ -165,9 +182,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=("cln", "embedded", "mapped"),
         default=None,
         help="With --streams: cln = keep mesh and export Streams_CLN.xyzList (default); "
-        "embedded = rebuild mesh with fixed stream nodes; "
+        "embedded = rebuild mesh with embedded stream edges (free stream nodes); "
         "mapped = keep mesh and write .nchos for SWF (no CLN)",
     )
+
+    gm = sub.add_parser(
+        "ground-mesh",
+        help="Build one ground-surface mesh used by both GWF and SWF (coincident discretization)",
+    )
+    gm.add_argument("yaml", type=Path)
+    gm.add_argument("--name", required=True, help="Mesh name")
+    gm.add_argument("--spacing-m", type=float, default=300.0, help="Regional boundary spacing (default 300 m)")
+    gm.add_argument("--target-element-size-m", type=float, default=500.0, help="Regional interior spacing (default 500 m)")
+    gm.add_argument("--simplify-m", type=float, default=0.0, help="Boundary simplification tolerance (default 0)")
+    gm.add_argument("--stream-cell-m", type=float, default=200.0, help="Target size along rivers (default 200 m)")
+    gm.add_argument("--lake-cell-m", type=float, default=200.0, help="Target size inside lakes (default 200 m)")
+    gm.add_argument("--lake-edge-cell-m", type=float, default=100.0, help="Target size along lake shores (default 100 m)")
+    gm.add_argument("--dam-cell-m", type=float, default=50.0, help="Target size along dams (default 50 m)")
+    gm.add_argument("--fixed-points", type=Path, help="Extra fixed points (observation points and wells are added automatically)")
+    gm.add_argument("--smooth-tol-m", type=float, default=0.01)
+    gm.add_argument("--smooth-max", type=int, default=10)
+    gm.add_argument("--no-streams", action="store_true", help="Do not find or embed rivers")
+    gm.add_argument("--no-qgz", action="store_true", help="Skip rewriting the .qgz QGIS project")
+    _stream_args(gm, "Stream source", default="auto")
+
+    sw = sub.add_parser(
+        "swf-mesh",
+        help="Legacy: refine a built mesh into a separate 2_mesh/<name>_swf grid",
+    )
+    sw.add_argument("yaml", type=Path)
+    sw.add_argument("--name", required=True, help="Built GWF mesh name")
+    sw.add_argument("--stream-cell-m", type=float, default=200.0, help="SWF cell size along streams (default 200 m)")
+    sw.add_argument("--lake-cell-m", type=float, default=200.0, help="SWF cell size in lakes and on the shore (default 200 m)")
+    sw.add_argument("--dam-cell-m", type=float, default=50.0, help="SWF cell size along the dam embankment (default 50 m)")
+    sw.add_argument("--no-qgz", action="store_true", help="Skip rewriting the .qgz QGIS project")
+    _stream_args(sw, "Optional stream source to find/rank before refine", default=None)
 
     st = sub.add_parser("streams", help="Find and rank the streams for a mesh (preview GeoPackage, no mesh)")
     st.add_argument("yaml", type=Path)
@@ -189,9 +238,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     bu.add_argument("--no-streams", action="store_true", help="Omit SWF choose cells from gb nodes (.nchos)")
     bu.add_argument(
         "--climate",
-        choices=("none", "average", "transient"),
-        default="average",
-        help="Climate forcing in _build.mut: long-term average P−ET TR spin-up (default), transient monthly P/PET, or none",
+        choices=("gauge", "average", "transient", "specified", "none"),
+        default="gauge",
+        help=(
+            "Climate condition in _build.mut: downstream-gauge Q/area uniform recharge (default), "
+            "long-term average P-ET TR spin-up, transient monthly P/PET, a specified uniform rate, or none"
+        ),
+    )
+    bu.add_argument(
+        "--recharge-mm-per-yr",
+        type=float,
+        default=0.0,
+        help="Uniform recharge (mm/yr) when --climate specified; required and must be greater than zero",
     )
     bu.add_argument(
         "--lake-level-obs",
@@ -207,10 +265,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     bu.add_argument(
         "--initial-heads",
-        choices=("hydro", "surface"),
+        choices=("hydro", "surface", "restart"),
         default="hydro",
-        help="GWF/SWF initial conditions: drain-anchored hydro (default) or legacy surface elevation + thin film",
+        help=(
+            "GWF/SWF initial conditions: drain-anchored hydro (default), legacy surface elevation "
+            "+ thin film, or starting heads copied or 3D-kriged from --restart-source"
+        ),
     )
+    bu.add_argument(
+        "--restart-source",
+        type=Path,
+        default=None,
+        help="Completed model folder when --initial-heads restart (grid files and *_FinalHeads.csv)",
+    )
+
+    dm = sub.add_parser(
+        "dams",
+        help="Find dams and control structures inside the model boundary",
+    )
+    dm.add_argument("yaml", type=Path)
+    dm.add_argument("--refresh", action="store_true", help="Ignore cached inventory downloads")
+    dm.add_argument("--no-qgz", action="store_true", help="Skip rewriting the .qgz QGIS project")
 
     rh = sub.add_parser(
         "restart-heads",
@@ -457,6 +532,18 @@ def _focus_run(args, project: Project) -> int:
     return 0 if result.ok else 1
 
 
+def _resolve_target_element_size(args, project: Project) -> float:
+    """Metres for the GWF lattice: explicit size, else convert legacy --points, else 500."""
+    if getattr(args, "target_element_size_m", None) is not None:
+        return float(args.target_element_size_m)
+    if getattr(args, "points", None) is not None:
+        from core.mesh import estimated_spacing, model_polygon
+
+        area = model_polygon(project).area
+        return estimated_spacing(area, int(args.points))
+    return 500.0
+
+
 def _mesh(args, project: Project) -> int:
     from core.cln_export import export_cln
     from core.mesh import build_mesh, preview
@@ -477,10 +564,14 @@ def _mesh(args, project: Project) -> int:
             name=existing.name,
             boundary_spacing_m=existing.boundary_spacing_m,
             boundary_tolerance_m=existing.boundary_tolerance_m,
+            target_element_size_m=existing.target_element_size_m,
             interior_points=existing.interior_points,
             fixed_points_file=existing.fixed_points_file,
             smoothing_iterations=existing.smoothing_iterations,
             smoothing_tolerance_m=existing.smoothing_tolerance_m,
+            swf_dam_cell_m=existing.swf_dam_cell_m,
+            swf_lake_cell_m=existing.swf_lake_cell_m,
+            swf_stream_cell_m=existing.swf_stream_cell_m,
             streams=streams,
             stream_mode=mode,
             status=existing.status,
@@ -496,11 +587,12 @@ def _mesh(args, project: Project) -> int:
         _log(f"Mapped {result.n_stream_nodes:,} stream nodes; .nchos beside the mesh")
         return 0 if result.ok else 1
 
+    target_h = _resolve_target_element_size(args, project)
     spec = MeshSpec(
         name=args.name,
         boundary_spacing_m=args.spacing_m,
         boundary_tolerance_m=args.simplify_m,
-        interior_points=args.points,
+        target_element_size_m=target_h,
         fixed_points_file=str(args.fixed_points.resolve()) if args.fixed_points else "",
         smoothing_iterations=args.smooth_max,
         smoothing_tolerance_m=args.smooth_tol_m,
@@ -511,8 +603,9 @@ def _mesh(args, project: Project) -> int:
         p = preview(project, spec)
         _log(
             f"Area {p['area_km2']:,.2f} km2; {p['boundary_points']:,} boundary points (shortest side "
-            f"{p['shortest_boundary_side_m']:,.1f} m); interior spacing about "
-            f"{p['interior_spacing_m']:,.1f} m; about {p['total_points']:,} points in total"
+            f"{p['shortest_boundary_side_m']:,.1f} m); target element size "
+            f"{p['interior_spacing_m']:,.1f} m (~{p['interior_points']:,} interior points); "
+            f"about {p['total_points']:,} points in total"
         )
         return 0
     result = build_mesh(project, spec, log=_log)
@@ -520,6 +613,84 @@ def _mesh(args, project: Project) -> int:
         _write_qgz(project)
     _log(f"MUT instructions: {result.outputs.get('snippet')}")
     return 0 if result.ok else 1
+
+
+def _ground_mesh(args, project: Project) -> int:
+    from core.ground_mesh import build_ground_surface_mesh
+    from core.project import MeshSpec
+
+    existing = project.get_mesh(args.name)
+    streams = None if args.no_streams else _stream_options(args)
+    spec = MeshSpec(
+        name=args.name,
+        boundary_spacing_m=args.spacing_m,
+        boundary_tolerance_m=args.simplify_m,
+        target_element_size_m=args.target_element_size_m,
+        interior_points=existing.interior_points if existing else 5000,
+        fixed_points_file=str(args.fixed_points.resolve()) if args.fixed_points else (existing.fixed_points_file if existing else ""),
+        smoothing_iterations=args.smooth_max,
+        smoothing_tolerance_m=args.smooth_tol_m,
+        streams=streams if streams is not None else (existing.streams if existing else None),
+        stream_mode="embedded" if streams is not None else "none",
+        cln_xyz_file=existing.cln_xyz_file if existing else "",
+        swf_stream_cell_m=args.stream_cell_m,
+        swf_lake_cell_m=args.lake_cell_m,
+        swf_lake_edge_cell_m=args.lake_edge_cell_m,
+        swf_dam_cell_m=args.dam_cell_m,
+        coincident_surface=True,
+        status=existing.status if existing else "defined",
+    )
+    if existing is not None:
+        spec.created = existing.created
+    result = build_ground_surface_mesh(project, spec, log=_log)
+    if not args.no_qgz:
+        _write_qgz(project)
+    return 0 if result.ok else 1
+
+
+def _swf_mesh(args, project: Project) -> int:
+    from core.project import MeshSpec
+    from core.swf_refine import build_swf_mesh
+
+    existing = project.get_mesh(args.name)
+    if existing is None or existing.status != "built":
+        raise SystemExit(f"Mesh '{args.name}' must already be built before swf-mesh.")
+    streams = _stream_options(args)
+    if streams is not None:
+        existing.streams = streams
+        from core.mesh import preview_streams
+
+        preview_streams(project, existing, log=_log)
+    spec = MeshSpec(
+        name=existing.name,
+        boundary_spacing_m=existing.boundary_spacing_m,
+        boundary_tolerance_m=existing.boundary_tolerance_m,
+        target_element_size_m=existing.target_element_size_m,
+        interior_points=existing.interior_points,
+        fixed_points_file=existing.fixed_points_file,
+        smoothing_iterations=existing.smoothing_iterations,
+        smoothing_tolerance_m=existing.smoothing_tolerance_m,
+        streams=existing.streams,
+        stream_mode=existing.stream_mode,
+        cln_xyz_file=existing.cln_xyz_file,
+        swf_stream_cell_m=args.stream_cell_m,
+        swf_lake_cell_m=args.lake_cell_m,
+        swf_dam_cell_m=args.dam_cell_m,
+        status=existing.status,
+        created=existing.created,
+    )
+    warnings: list[str] = []
+
+    def warn(msg: str) -> None:
+        warnings.append(msg)
+        _log(f"WARNING: {msg}")
+
+    ok = build_swf_mesh(project, spec, mesh=None, log=_log, warn=warn)
+    project.set_mesh(spec)
+    project.save()
+    if not args.no_qgz:
+        _write_qgz(project)
+    return 0 if ok else 1
 
 
 def _streams(args, project: Project) -> int:
@@ -537,6 +708,18 @@ def _streams(args, project: Project) -> int:
         _log(f"  {msg}")
     _log(f"Source: {network.citation}")
     _log(f"Preview: {path}")
+    return 0
+
+
+def _dams(args, project: Project) -> int:
+    from core.dams import search_control_structures
+
+    result = search_control_structures(project, log=_log, refresh=args.refresh)
+    for text in result.warnings:
+        _log(f"  {text}")
+    if not args.no_qgz:
+        _write_qgz(project)
+    _log(f"Inventory: {result.geojson_path}")
     return 0
 
 
@@ -560,6 +743,16 @@ def _build(args, project: Project) -> int:
     if spec is None or spec.status != "built":
         names = ", ".join(f"{m.name} ({m.status})" for m in project.meshes) or "none"
         raise SystemExit(f"No built mesh '{args.mesh}' in {project.yaml_path} (meshes: {names})")
+    if args.climate == "specified" and not (args.recharge_mm_per_yr > 0.0):
+        raise SystemExit("Climate condition 'specified' requires --recharge-mm-per-yr greater than zero")
+    restart_source = ""
+    if args.initial_heads == "restart":
+        source = args.restart_source
+        if source is None or not Path(source).is_dir():
+            raise SystemExit(
+                "Initial heads 'restart' requires --restart-source to be the folder of a completed model"
+            )
+        restart_source = str(Path(source))
     model = ModelSpec(
         name=args.name,
         mesh=spec.name,
@@ -567,9 +760,11 @@ def _build(args, project: Project) -> int:
         include_cln=not args.no_cln,
         include_stream_nchos=not args.no_streams,
         climate=args.climate,
+        recharge_mm_per_yr=args.recharge_mm_per_yr,
         lake_level_obs=args.lake_level_obs == "on",
         flow_control_structures=args.flow_control == "on",
         initial_heads=args.initial_heads,
+        restart_source=restart_source,
     )
     result = build_mut_project(project, spec, model, log=_log)
     _log(f"Model folder: {result.model_dir}")
@@ -610,15 +805,27 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return _focus_add(args, project)
 
-    if args.command in ("mesh", "streams"):
-        if args.streams:
+    if args.command in ("mesh", "streams", "swf-mesh", "ground-mesh"):
+        if getattr(args, "streams", None) and not getattr(args, "no_streams", False):
             from core.net import prepare_network
 
             prepare_network()
-        return _mesh(args, project) if args.command == "mesh" else _streams(args, project)
+        if args.command == "mesh":
+            return _mesh(args, project)
+        if args.command == "ground-mesh":
+            return _ground_mesh(args, project)
+        if args.command == "swf-mesh":
+            return _swf_mesh(args, project)
+        return _streams(args, project)
 
     if args.command == "build":
         return _build(args, project)
+
+    if args.command == "dams":
+        from core.net import prepare_network
+
+        prepare_network()
+        return _dams(args, project)
 
     if not project.data_files and project.data_folder:
         _log("No data roles in the project file; using suggested roles from a folder scan:")

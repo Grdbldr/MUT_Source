@@ -696,25 +696,19 @@ Module MeshGen
         type(mesh) TMPLT
 
 
-        integer(i4) :: i, j, k
-	    integer(i4) :: nn2d, ne2d
-        
+        integer(i4) :: i
         real(sp), allocatable :: xi(:)
         real(sp), allocatable :: yi(:)
+        real(dp), allocatable :: xd(:)
+        real(dp), allocatable :: yd(:)
 
-        TMPLT%name='TMPLT'
-
-        !     generate variable rectangles
-        TMPLT%nNodesPerElement=4
-        TMPLT%TecplotTyp='fequadrilateral'
-        
         !     xl, yl are grid lengths in x- and y-directions
         read(FNum,*) nx
         write(TMPStr,'(a,i9)')      'Number of X-coordinates ',nx
         call Msg(TMPStr)
         allocate(xi(nx),stat=ialloc)
         call AllocChk(ialloc,'Gen_v_rects xi array')
-        xi = 0.0d0 
+        xi = 0.0d0
         read(FNum,*) (xi(i),i=1,nx)
 
         read(FNum,*) ny
@@ -722,22 +716,49 @@ Module MeshGen
         call Msg(TMPStr)
         allocate(yi(ny),stat=ialloc)
         call AllocChk(ialloc,'Gen_v_rects yi array')
-        yi = 0.0d0 
+        yi = 0.0d0
         read(FNum,*) (yi(i),i=1,ny)
 
-        !     generate 2D slice first
-        TMPLT%nNodes=nx*ny
+        allocate(xd(nx), yd(ny), stat=ialloc)
+        call AllocChk(ialloc,'Gen_v_rects xd,yd arrays')
+        do i=1,nx
+            xd(i)=xi(i)
+        end do
+        do i=1,ny
+            yd(i)=yi(i)
+        end do
+        call AssembleRectangleMesh(TMPLT, xd, yd, nx, ny)
+
+        return
+    end subroutine GenerateVariableRectangles
+    !----------------------------------------------------------------------
+    subroutine AssembleRectangleMesh(TMPLT, xi, yi, nxi, nyi)
+        ! Row-major nodes and zone-1 quads shared by the rectangle generators.
+        ! X and Y are used in the order given. A positive element area needs both axes increasing.
+        implicit none
+        type(mesh), intent(inout) :: TMPLT
+        integer(i4), intent(in) :: nxi, nyi
+        real(dp), intent(in) :: xi(nxi)
+        real(dp), intent(in) :: yi(nyi)
+
+        integer(i4) :: i, j, k, nn2d, ne2d
+
+        TMPLT%name='TMPLT'
+        TMPLT%nNodesPerElement=4
+        TMPLT%TecplotTyp='fequadrilateral'
+
+        TMPLT%nNodes=nxi*nyi
         allocate(TMPLT%node(TMPLT%nNodes),stat=ialloc)
-        call AllocChk(ialloc,'Read_gbldr_slice 2d node arrays')
-        TMPLT%node(:)%x = 0 ! automatic initialization
-        TMPLT%node(:)%y = 0 ! automatic initialization
-        TMPLT%node(:)%z = 0 ! automatic initialization
-        
-        TMPLT%nElements=(nx-1)*(ny-1)
+        call AllocChk(ialloc,'rectangle template node array')
+        TMPLT%node(:)%x = 0
+        TMPLT%node(:)%y = 0
+        TMPLT%node(:)%z = 0
+
+        TMPLT%nElements=(nxi-1)*(nyi-1)
         allocate(TMPLT%Element(TMPLT%nElements), TMPLT%idNode(TMPLT%nNodesPerElement,TMPLT%nElements), stat=ialloc)
-        call AllocChk(ialloc,'Read_gbldr_slice 2d element arrays')
-        TMPLT%Element(:)%idZone = 0 ! automatic initialization
-        TMPLT%idNode(:,:) = 0 ! automatic initialization
+        call AllocChk(ialloc,'rectangle template element array')
+        TMPLT%Element(:)%idZone = 0
+        TMPLT%idNode(:,:) = 0
         TMPLT%element%iLayer = 0
         TMPLT%element%x=0.0d0
         TMPLT%element%y=0.0d0
@@ -745,26 +766,24 @@ Module MeshGen
         TMPLT%element%Area=0.0d0
         TMPLT%element%xyArea=0.0d0
 
-        !     generate 2D node coordinates
         nn2d=0
-        do i=1,ny
-            do j=1,nx
+        do i=1,nyi
+            do j=1,nxi
                 nn2d=nn2d+1
                 TMPLT%node(nn2d)%x=xi(j)
                 TMPLT%node(nn2d)%y=yi(i)
             end do
         end do
 
-        !     generate 2D rectangular element incidences
         ne2d=0
-        do i=1,ny-1
-            k=1+(i-1)*nx
-            do j=1,nx-1
+        do i=1,nyi-1
+            k=1+(i-1)*nxi
+            do j=1,nxi-1
                 ne2d=ne2d+1
                 TMPLT%idNode(1,ne2d)=k
                 TMPLT%idNode(2,ne2d)=k+1
-                TMPLT%idNode(3,ne2d)=k+nx+1
-                TMPLT%idNode(4,ne2d)=k+nx
+                TMPLT%idNode(3,ne2d)=k+nxi+1
+                TMPLT%idNode(4,ne2d)=k+nxi
                 TMPLT%element(ne2d)%idZone = 1
                 TMPLT%element(ne2d)%iLayer = 1
                 k=k+1
@@ -776,24 +795,17 @@ Module MeshGen
                                       (TMPLT%node(TMPLT%idNode(3,i))%y - TMPLT%node(TMPLT%idNode(1,i))%y)
             TMPLT%element(i)%x=(TMPLT%node(TMPLT%idNode(2,i))%x + TMPLT%node(TMPLT%idNode(1,i))%x)/2.0d0
             TMPLT%element(i)%y=(TMPLT%node(TMPLT%idNode(3,i))%y + TMPLT%node(TMPLT%idNode(1,i))%y)/2.0d0
-            
+
             TMPLT%element(i)%SideLength(1)=abs(TMPLT%node(TMPLT%idNode(2,i))%x - TMPLT%node(TMPLT%idNode(1,i))%x)
             TMPLT%element(i)%SideLength(2)=abs(TMPLT%node(TMPLT%idNode(3,i))%y - TMPLT%node(TMPLT%idNode(2,i))%y)
             TMPLT%element(i)%SideLength(3)=abs(TMPLT%node(TMPLT%idNode(4,i))%x - TMPLT%node(TMPLT%idNode(3,i))%x)
             TMPLT%element(i)%SideLength(4)=abs(TMPLT%node(TMPLT%idNode(1,i))%y - TMPLT%node(TMPLT%idNode(4,i))%y)
-
-
         end do
-                    
+
         TMPLT%nZones=1
-        TMPLT%Element%idZone = 1 ! automatic initialization
+        TMPLT%Element%idZone = 1
         allocate(TMPLT%Zone(TMPLT%nZones),stat=ialloc)
         call AllocChk(ialloc,'TMPLT%Zone array')
-
-        !TMPLT%IsDefined=.true.
-        
-        !allocate(TMPLT%element%is(TMPLT%nElements),stat=ialloc)
-        !call AllocChk(ialloc,'TMPLT element%is array')            
         TMPLT%Element%is=0
 
         call Msg(' ')
@@ -801,184 +813,294 @@ Module MeshGen
         call Msg(TmpSTR)
         write(TmpSTR,'(a,i8)')    'Number of elements      ',TMPLT%nElements
         call Msg(TmpSTR)
+    end subroutine AssembleRectangleMesh
+    !----------------------------------------------------------------------
+    subroutine GenerateRectanglesInteractive(FNum,TMPLT)
+        ! Graded axis-aligned quads. Extents and each grade contribute stations.
+        ! Stations are sorted and merged, then filled like generate variable rectangles.
+        implicit none
+        integer(i4), intent(in) :: FNum
+        type(mesh), intent(inout) :: TMPLT
 
+        character(MAX_STR) :: line
+        character(MAX_STR) :: word
+        character(MAX_INST) :: extents_cmd = 'extents'
+        character(MAX_INST) :: xgrade_cmd = 'xgrade'
+        character(MAX_INST) :: ygrade_cmd = 'ygrade'
+        integer(i4) :: nxi, nyi, i
+        real(dp) :: xmin, xmax, ymin, ymax
+        real(dp) :: x1, x2, dxstart, xfac, dxmax
+        real(dp), allocatable :: xd(:)
+        real(dp), allocatable :: yd(:)
+        logical :: saw_extents
 
-        return
-    end subroutine GenerateVariableRectangles
-    !!----------------------------------------------------------------------
-    !subroutine GenerateRectanglesInteractive(FNum,TMPLT)
-    !    implicit none
-    !    integer(i4) :: FNum
-    !    type(mesh) TMPLT
-    !
-    !    integer(i4) :: i, j, k
-	   ! real(dp) :: xmin, xmax, x1, x2, dxstart, xfac, dxmax, xcur
-	   ! real(dp) :: ymin, ymax, y1, y2, dystart, yfac, dymax, ycur
-    !    logical :: reverse
-    !
-    !    real(sp), allocatable :: xi(:)
-    !    real(sp), allocatable :: yi(:)
-    !    TMPLT%name='TMPLT'
-    !
-    !    !     generate uniform rectangles
-    !    TMPLT%nNodesPerElement=4
-    !    TMPLT%TecplotTyp='fequadrilateral'
-    !
-    !
-    !    allocate(xi(user_maxnx),yi(user_maxny),stat=ialloc)
-    !    call check_alloc(ialloc,'gen_rect_i xi,yi arrays')
-    !
-	   ! xi(: ) =0.0d0
-	   ! yi(: ) =0.0d0
-    !
-    !
-    !    blockel=.true.
-    !    kgrid=1
-    !
-    !    process_instructions: do
-    !        read(igrok,'(a40)') instruction
-    !        write(ieco,'(a)') ' '
-    !        write(ieco,'(a,a)') '      GEN_RECTANGLES:    ',instruction
-    !        write(*,'(a,a)')  '      GEN_RECTANGLES:    ',instruction
-    !        call lcase(instruction)
-    !
-    !        ! Overall grid constraints
-    !        if(instruction .eq. extents) then
-    !            read(igrok,*) xmin,xmax
-    !            call update_x(small,xmin)
-    !            call update_x(small,xmax)
-    !            read(igrok,*) ymin,ymax
-    !            call update_y(small,ymin)
-    !            call update_y(small,ymax)
-    !            write(ieco,*) 'Overall grid extents'
-    !            call rfm(ieco,'X',xmin,xmax)
-    !            read(igrok,*) dxmax
-    !            write(ieco,*) 'Maximum element size in X ',dxmax
-    !            write(ieco,*)
-    !
-    !            ! generate graded x coordinates
-    !        else if(instruction .eq. xgrade) then
-    !            read(igrok,*) x1,x2,dxstart,xfac,dxmax
-    !            write(ieco,*) 'Grade X coordinates from ',x1,' to ',x2
-    !            write(ieco,*) 'Start element size ',dxstart
-    !            write(ieco,*) 'Stretch factor ',xfac
-    !            write(ieco,*) 'Max element size ',dxmax
-    !            call update_x(small,x1)
-    !            call update_x(small,x2)
-    !            if(x1.gt.x2) then
-    !                dxstart=-dxstart
-    !                dxmax=-dxmax
-    !                reverse=.true.
-    !            else
-    !                reverse=.false.
-    !            end if
-    !            xcur=x1
-    !            91			xcur=xcur+dxstart
-    !            if(.not.reverse .and. xcur.lt.x2) then
-    !                if((xcur-x2).lt.abs(dxstart*1.5)) then
-    !                    call update_x(small,xcur)
-    !                    dxstart=min(dxstart*xfac,dxmax)
-    !                    goto 91
-    !                endif
-    !            elseif(reverse .and. xcur.gt.x2) then
-    !                if((x2-xcur).lt.abs(dxstart*1.5)) then
-    !                    call update_x(small,xcur)
-    !                    dxstart=max(dxstart*xfac,dxmax)
-    !                    goto 91
-    !                endif
-    !            end if
-    !
-    !            !       generate y coordinates
-    !        elseif(instruction .eq. ygrade) then
-    !            read(igrok,*) y1,y2,dystart,yfac,dymax
-    !            write(ieco,*) 'Grade Y coordinates from ',y1,' to ',y2
-    !            write(ieco,*) 'Start element size ',dystart
-    !            write(ieco,*) 'Stretch factor ',yfac
-    !            write(ieco,*) 'Max element size ',dymax
-    !            call update_y(small,y1)
-    !            call update_y(small,y2)
-    !            if(y1.gt.y2) then
-    !                dystart=-dystart
-    !                dymax=-dymax
-    !                reverse=.true.
-    !            else
-    !                reverse=.false.
-    !            end if
-    !            ycur=y1
-    !            92          ycur=ycur+dystart
-    !            if(.not.reverse .and. ycur.lt.y2) then
-    !                if((ycur-y2).lt.abs(dystart*1.5)) then
-    !                    call update_y(small,ycur)
-    !                    dystart=min(dystart*yfac,dymax)
-    !                    goto 92
-    !                endif
-    !            elseif(reverse .and. ycur.gt.y2) then
-    !                if((y2-ycur).lt.abs(dystart*1.5)) then
-    !                    call update_y(small,ycur)
-    !                    dystart=max(dystart*yfac,dymax)
-    !                    goto 92
-    !                endif
-    !            end if
-    !
-    !
-    !        elseif(instruction(1:3) .eq. end_cmd) then
-			 !   call end_instruction('GENERATE RECTANGLES INTERACTIVE')
-    !            exit process_instructions
-    !        else
-			 !   call input_error('GENERATE RECTANGLES INTERACTIVE: Unrecognized instruction')
-    !        endif
-    !    end do process_instructions
-    !
-    !
-    !    call rqcksrt(nx,xi,user_maxnx)
-    !    write(ieco,*) 'NX ',nx
-    !    write(ieco,'(5g25.13)') (xi(i),i=1,nx)
-    !
-    !    call rqcksrt(ny,yi,user_maxny)
-    !    write(ieco,*) 'NY ',ny
-    !    write(ieco,'(5g25.13)') (yi(i),i=1,ny)
-    !
-    !
-    !    ! generate 2D slice first
-    !    nn2d=nx*ny
-    !    ne2d=(nx-1)*(ny-1)
-    !    allocate(x2d(nn2d),y2d(nn2d),el_area2d(ne2d),in2d(ne2d,4),stat=ialloc)
-    !    call check_alloc(ialloc,'Gen_rectangles_interactive 2d slice arrays')
-    !    x2d = 0 ! automatic initialization
-    !    y2d = 0 ! automatic initialization
-    !    el_area2d = 0 ! automatic initialization
-    !    in2d = 0 ! automatic initialization
-    !
-    !
-    !    !     generate 2D node coordinates
-    !    nn2d=0
-    !    do i=1,ny
-    !        do j=1,nx
-    !            nn2d=nn2d+1
-    !            x2d(nn2d)=xi(j)
-    !            y2d(nn2d)=yi(i)
-    !        end do
-    !    end do
-    !
-    !    !     generate 2D rectangular element incidences
-    !    ne2d=0
-    !    do i=1,ny-1
-    !        k=1+(i-1)*nx
-    !        do j=1,nx-1
-    !            ne2d=ne2d+1
-    !            in2d(ne2d,1)=k
-    !            in2d(ne2d,2)=k+1
-    !            in2d(ne2d,3)=k+nx+1
-    !            in2d(ne2d,4)=k+nx
-    !            !rt aug15.2001
-    !            el_area2d(ne2d) = 1
-    !            k=k+1
-    !        end do
-    !    end do
-    !
-    !
-    !    return
-    !end subroutine GenerateRectanglesInteractive
+        nxi=0
+        nyi=0
+        saw_extents=.false.
+
+        read_grades: do
+            read(FNum,'(a)',iostat=status) line
+            if(status /= 0) then
+                call HandleError(ERR_INVALID_INPUT, &
+                    'generate rectangles interactive ended before an end line', &
+                    'GenerateRectanglesInteractive')
+            end if
+            call LwrCse(line)
+            word=FirstToken(line)
+            if(len_trim(word) == 0) cycle
+            if(word(1:1) == '!') cycle
+            if(word == 'end') exit read_grades
+
+            if(word == extents_cmd) then
+                read(FNum,*,iostat=status) xmin, xmax
+                if(status /= 0) then
+                    call HandleError(ERR_INVALID_INPUT, &
+                        'extents expects xmin, xmax on the next line', &
+                        'GenerateRectanglesInteractive')
+                end if
+                read(FNum,*,iostat=status) ymin, ymax
+                if(status /= 0) then
+                    call HandleError(ERR_INVALID_INPUT, &
+                        'extents expects ymin, ymax on the second line', &
+                        'GenerateRectanglesInteractive')
+                end if
+                call AppendStation(xd, nxi, xmin)
+                call AppendStation(xd, nxi, xmax)
+                call AppendStation(yd, nyi, ymin)
+                call AppendStation(yd, nyi, ymax)
+                saw_extents=.true.
+                write(TmpSTR,'(a,'//FMT_R8//',a,'//FMT_R8//')') 'X extents ',xmin,' to ',xmax
+                call Msg(TmpSTR)
+                write(TmpSTR,'(a,'//FMT_R8//',a,'//FMT_R8//')') 'Y extents ',ymin,' to ',ymax
+                call Msg(TmpSTR)
+            else if(word == xgrade_cmd) then
+                read(FNum,*,iostat=status) x1, x2, dxstart, xfac, dxmax
+                if(status /= 0) then
+                    call HandleError(ERR_INVALID_INPUT, &
+                        'xgrade expects from, to, start size, stretch, max size', &
+                        'GenerateRectanglesInteractive')
+                end if
+                call GradeStations(xd, nxi, x1, x2, dxstart, xfac, dxmax, 'X')
+            else if(word == ygrade_cmd) then
+                read(FNum,*,iostat=status) x1, x2, dxstart, xfac, dxmax
+                if(status /= 0) then
+                    call HandleError(ERR_INVALID_INPUT, &
+                        'ygrade expects from, to, start size, stretch, max size', &
+                        'GenerateRectanglesInteractive')
+                end if
+                call GradeStations(yd, nyi, x1, x2, dxstart, xfac, dxmax, 'Y')
+            else
+                call HandleError(ERR_INVALID_INPUT, &
+                    'Unrecognized instruction '//trim(word), &
+                    'GenerateRectanglesInteractive')
+            end if
+        end do read_grades
+
+        if(.not. saw_extents) then
+            call HandleError(ERR_INVALID_INPUT, &
+                'generate rectangles interactive requires extents', &
+                'GenerateRectanglesInteractive')
+        end if
+
+        call SortAscending(xd, nxi)
+        call CompactStations(xd, nxi)
+        call SortAscending(yd, nyi)
+        call CompactStations(yd, nyi)
+
+        if(nxi < 2) then
+            call HandleError(ERR_INVALID_INPUT, &
+                'X needs at least two coordinates more than 0.0001 apart', &
+                'GenerateRectanglesInteractive')
+        end if
+        if(nyi < 2) then
+            call HandleError(ERR_INVALID_INPUT, &
+                'Y needs at least two coordinates more than 0.0001 apart', &
+                'GenerateRectanglesInteractive')
+        end if
+        do i=2,nxi
+            if(xd(i) <= xd(i-1)) then
+                call HandleError(ERR_INVALID_INPUT, &
+                    'X coordinates must be strictly increasing', &
+                    'GenerateRectanglesInteractive')
+            end if
+        end do
+        do i=2,nyi
+            if(yd(i) <= yd(i-1)) then
+                call HandleError(ERR_INVALID_INPUT, &
+                    'Y coordinates must be strictly increasing', &
+                    'GenerateRectanglesInteractive')
+            end if
+        end do
+
+        write(TmpSTR,'(a,i9)') 'Number of X-coordinates ',nxi
+        call Msg(TmpSTR)
+        write(TmpSTR,'(a,i9)') 'Number of Y-coordinates ',nyi
+        call Msg(TmpSTR)
+        call AssembleRectangleMesh(TMPLT, xd, yd, nxi, nyi)
+
+    contains
+
+        function FirstToken(text) result(token)
+            implicit none
+            character(*), intent(in) :: text
+            character(MAX_STR) :: token
+            integer(i4) :: n, cut, first
+            token=adjustl(text)
+            n=len_trim(token)
+            if(n == 0) return
+            first=1
+            do while (first <= n)
+                if(token(first:first) /= ' ' .and. token(first:first) /= achar(9)) exit
+                first=first+1
+            end do
+            if(first > n) then
+                token=''
+                return
+            end if
+            cut=n+1
+            do n=first,len_trim(token)
+                if(token(n:n) == ' ' .or. token(n:n) == achar(9)) then
+                    cut=n
+                    exit
+                end if
+            end do
+            token=token(first:cut-1)
+        end function FirstToken
+
+        subroutine AppendStation(axis, n, value)
+            implicit none
+            real(dp), allocatable, intent(inout) :: axis(:)
+            integer(i4), intent(inout) :: n
+            real(dp), intent(in) :: value
+            integer(i4) :: ncap
+            if(.not. allocated(axis)) then
+                allocate(axis(16),stat=ialloc)
+                call AllocChk(ialloc,'grade coordinate array')
+            end if
+            if(n >= size(axis)) then
+                ncap=size(axis)
+                call GrowDRealArray(axis, ncap, ncap*2)
+            end if
+            n=n+1
+            axis(n)=value
+        end subroutine AppendStation
+
+        subroutine GradeStations(axis, n, x1, x2, dxstart, xfac, dxmax, axis_name)
+            ! Walk from x1 toward x2. The first step is the start size.
+            ! Later steps multiply by the stretch factor and are capped at the max size.
+            ! A station is kept only while it has not reached or passed x2.
+            implicit none
+            real(dp), allocatable, intent(inout) :: axis(:)
+            integer(i4), intent(inout) :: n
+            real(dp), intent(in) :: x1, x2, dxstart, xfac, dxmax
+            character(*), intent(in) :: axis_name
+            real(dp) :: dx, dxcap, xcur
+            integer(i4) :: nstep
+            logical :: reverse, reached
+
+            if(dxstart == 0.0_dp) then
+                call HandleError(ERR_INVALID_INPUT, &
+                    trim(axis_name)//' grade start size must not be zero', &
+                    'GenerateRectanglesInteractive')
+            end if
+            if(xfac <= 0.0_dp) then
+                call HandleError(ERR_INVALID_INPUT, &
+                    trim(axis_name)//' grade stretch factor must be positive', &
+                    'GenerateRectanglesInteractive')
+            end if
+            if(dxmax <= 0.0_dp) then
+                call HandleError(ERR_INVALID_INPUT, &
+                    trim(axis_name)//' grade max size must be positive', &
+                    'GenerateRectanglesInteractive')
+            end if
+
+            call AppendStation(axis, n, x1)
+            call AppendStation(axis, n, x2)
+            if(x1 == x2) return
+
+            reverse = x1 > x2
+            if(reverse) then
+                dx=-abs(dxstart)
+                dxcap=-abs(dxmax)
+            else
+                dx=abs(dxstart)
+                dxcap=abs(dxmax)
+            end if
+
+            write(TmpSTR,'(a,a,'//FMT_R8//',a,'//FMT_R8//')') trim(axis_name),' grade ',x1,' to ',x2
+            call Msg(TmpSTR)
+
+            xcur=x1
+            reached=.false.
+            do nstep=1,10000000
+                xcur=xcur+dx
+                if(reverse) then
+                    if(.not. (xcur > x2)) then
+                        reached=.true.
+                        exit
+                    end if
+                else
+                    if(.not. (xcur < x2)) then
+                        reached=.true.
+                        exit
+                    end if
+                end if
+                call AppendStation(axis, n, xcur)
+                if(reverse) then
+                    dx=max(dx*xfac, dxcap)
+                else
+                    dx=min(dx*xfac, dxcap)
+                end if
+                if(dx == 0.0_dp) then
+                    call HandleError(ERR_INVALID_INPUT, &
+                        trim(axis_name)//' grade step became zero', &
+                        'GenerateRectanglesInteractive')
+                end if
+            end do
+            if(.not. reached) then
+                call HandleError(ERR_INVALID_INPUT, &
+                    trim(axis_name)//' grade did not reach the end station', &
+                    'GenerateRectanglesInteractive')
+            end if
+        end subroutine GradeStations
+
+        subroutine SortAscending(axis, n)
+            implicit none
+            real(dp), intent(inout) :: axis(:)
+            integer(i4), intent(in) :: n
+            integer(i4) :: i, j
+            real(dp) :: key
+            do i=2,n
+                key=axis(i)
+                j=i-1
+                do while (j >= 1)
+                    if(axis(j) <= key) exit
+                    axis(j+1)=axis(j)
+                    j=j-1
+                end do
+                axis(j+1)=key
+            end do
+        end subroutine SortAscending
+
+        subroutine CompactStations(axis, n)
+            ! Drop a station closer than MinSeparationDistance to the one already kept.
+            implicit none
+            real(dp), intent(inout) :: axis(:)
+            integer(i4), intent(inout) :: n
+            integer(i4) :: i, nkeep
+            real(dp) :: tol
+            tol=real(MinSeparationDistance, dp)
+            if(n < 1) return
+            nkeep=1
+            do i=2,n
+                if(axis(i) - axis(nkeep) < tol) cycle
+                nkeep=nkeep+1
+                axis(nkeep)=axis(i)
+            end do
+            n=nkeep
+        end subroutine CompactStations
+
+    end subroutine GenerateRectanglesInteractive
 
 
     !----------------------------------------------------------------------

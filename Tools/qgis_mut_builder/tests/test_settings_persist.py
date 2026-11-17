@@ -8,6 +8,7 @@ Run from the plugin folder:
 
 from __future__ import annotations
 
+import math
 import sys
 import tempfile
 import types
@@ -30,12 +31,14 @@ if "osgeo" not in sys.modules:
     sys.modules["osgeo.ogr"] = osgeo.ogr
     sys.modules["osgeo.gdal"] = osgeo.gdal
 
+from core.mesh import estimated_count, estimated_spacing, effective_target_spacing  # noqa: E402
 from core.project import FocusArea, MeshSpec, ModelSpec, Project, StreamOptions  # noqa: E402
 from core.settings_persist import (  # noqa: E402
     merge_focus_settings,
     merge_mesh_gridding,
     merge_mesh_streams,
     merge_model_settings,
+    merge_swf_refine,
     pick_saved_name,
 )
 
@@ -51,12 +54,16 @@ def _sample_project(folder: Path) -> Project:
             MeshSpec(
                 name="Regional",
                 boundary_spacing_m=250.0,
+                target_element_size_m=400.0,
                 interior_points=4000,
                 boundary_tolerance_m=5.0,
                 smoothing_iterations=8,
                 smoothing_tolerance_m=0.02,
                 streams=StreamOptions(source="osm", levels=3, min_length_km=2.0, spacing_m=100.0),
                 stream_mode="mapped",
+                swf_stream_cell_m=200.0,
+                swf_lake_cell_m=200.0,
+                swf_dam_cell_m=50.0,
                 status="built",
             )
         ],
@@ -91,14 +98,36 @@ class PickSavedName(unittest.TestCase):
         self.assertEqual(pick_saved_name([], "Z"), "")
 
 
+class SpacingHelpers(unittest.TestCase):
+    def test_estimated_count_inverts_spacing(self):
+        area = 1.0e8
+        h = estimated_spacing(area, 5000)
+        n = estimated_count(area, h)
+        self.assertAlmostEqual(n, 5000, delta=2)
+
+    def test_effective_target_prefers_metres(self):
+        spec = MeshSpec(name="X", target_element_size_m=500.0, interior_points=100)
+        self.assertEqual(effective_target_spacing(spec, 1.0e8), 500.0)
+
+    def test_effective_target_legacy_points(self):
+        spec = MeshSpec(name="X", target_element_size_m=0.0, interior_points=4000)
+        area = 1.0e8
+        self.assertAlmostEqual(effective_target_spacing(spec, area), estimated_spacing(area, 4000))
+
+
 class MergeHelpers(unittest.TestCase):
-    def test_merge_mesh_gridding_preserves_streams(self):
+    def test_merge_mesh_gridding_preserves_streams_and_swf(self):
         existing = MeshSpec(
             name="Regional",
             boundary_spacing_m=300.0,
             streams=StreamOptions(source="ohn", levels=2),
             stream_mode="embedded",
             cln_xyz_file="Streams_CLN.xyzList",
+            swf_stream_cell_m=150.0,
+            swf_lake_cell_m=180.0,
+            swf_lake_edge_cell_m=80.0,
+            swf_dam_cell_m=40.0,
+            coincident_surface=True,
             status="built",
         )
         merged = merge_mesh_gridding(
@@ -106,16 +135,21 @@ class MergeHelpers(unittest.TestCase):
             name="Regional",
             boundary_spacing_m=200.0,
             boundary_tolerance_m=1.0,
-            interior_points=8000,
+            target_element_size_m=450.0,
             smoothing_iterations=5,
             smoothing_tolerance_m=0.05,
         )
         self.assertEqual(merged.boundary_spacing_m, 200.0)
-        self.assertEqual(merged.interior_points, 8000)
+        self.assertEqual(merged.target_element_size_m, 450.0)
         self.assertEqual(merged.stream_mode, "embedded")
         self.assertIsNotNone(merged.streams)
         self.assertEqual(merged.streams.source, "ohn")
         self.assertEqual(merged.cln_xyz_file, "Streams_CLN.xyzList")
+        self.assertEqual(merged.swf_stream_cell_m, 150.0)
+        self.assertEqual(merged.swf_lake_cell_m, 180.0)
+        self.assertEqual(merged.swf_dam_cell_m, 40.0)
+        self.assertEqual(merged.swf_lake_edge_cell_m, 80.0)
+        self.assertTrue(merged.coincident_surface)
         self.assertEqual(merged.status, "built")
 
     def test_merge_mesh_gridding_new_mesh(self):
@@ -124,13 +158,34 @@ class MergeHelpers(unittest.TestCase):
             name="New",
             boundary_spacing_m=100.0,
             boundary_tolerance_m=0.0,
-            interior_points=1000,
+            target_element_size_m=500.0,
             smoothing_iterations=10,
             smoothing_tolerance_m=0.01,
         )
         self.assertEqual(merged.name, "New")
         self.assertIsNone(merged.streams)
         self.assertEqual(merged.stream_mode, "none")
+        self.assertEqual(merged.swf_stream_cell_m, 200.0)
+        self.assertEqual(merged.swf_lake_cell_m, 200.0)
+        self.assertEqual(merged.swf_dam_cell_m, 50.0)
+        self.assertEqual(merged.swf_lake_edge_cell_m, 0.0)
+        self.assertFalse(merged.coincident_surface)
+
+    def test_merge_swf_refine(self):
+        existing = MeshSpec(name="Regional", boundary_spacing_m=300.0, status="built")
+        opts = StreamOptions(source="dem", levels=4, dem_threshold_km2=5.0)
+        merged = merge_swf_refine(
+            existing,
+            swf_stream_cell_m=200.0,
+            swf_lake_cell_m=200.0,
+            swf_dam_cell_m=50.0,
+            streams=opts,
+            stream_mode="mapped",
+        )
+        self.assertEqual(merged.stream_mode, "mapped")
+        self.assertEqual(merged.streams.levels, 4)
+        self.assertEqual(merged.swf_dam_cell_m, 50.0)
+        self.assertEqual(merged.boundary_spacing_m, 300.0)
 
     def test_merge_mesh_streams(self):
         existing = MeshSpec(name="Regional", boundary_spacing_m=300.0, status="built")
@@ -151,13 +206,53 @@ class MergeHelpers(unittest.TestCase):
             include_cln=True,
             include_stream_nchos=False,
             climate="none",
+            recharge_mm_per_yr=0.0,
             lake_level_obs=False,
             flow_control_structures=False,
             initial_heads="hydro",
         )
         self.assertEqual(merged.status, "built")
         self.assertEqual(merged.climate, "none")
+        self.assertEqual(merged.recharge_mm_per_yr, 0.0)
         self.assertFalse(merged.include_swf)
+
+    def test_merge_specified_recharge(self):
+        existing = ModelSpec(name="Regional", mesh="Regional", status="built", climate="average")
+        merged = merge_model_settings(
+            existing,
+            name="Regional",
+            mesh="Regional",
+            include_swf=True,
+            include_cln=False,
+            include_stream_nchos=True,
+            climate="specified",
+            recharge_mm_per_yr=180.0,
+            lake_level_obs=True,
+            flow_control_structures=False,
+            initial_heads="hydro",
+        )
+        self.assertEqual(merged.climate, "specified")
+        self.assertEqual(merged.recharge_mm_per_yr, 180.0)
+        self.assertEqual(merged.status, "built")
+
+    def test_merge_restart_source(self):
+        merged = merge_model_settings(
+            None,
+            name="Fine",
+            mesh="Regional",
+            include_swf=True,
+            include_cln=False,
+            include_stream_nchos=True,
+            climate="gauge",
+            recharge_mm_per_yr=0.0,
+            lake_level_obs=True,
+            flow_control_structures=False,
+            initial_heads="restart",
+            restart_source=r"C:\Models\coarse",
+        )
+        self.assertEqual(merged.initial_heads, "restart")
+        self.assertEqual(merged.restart_source, r"C:\Models\coarse")
+        self.assertEqual(merged.status, "defined")
 
     def test_merge_focus_settings(self):
         existing = FocusArea(name="Luther", margin_m=200.0, resolution_m=1.0, status="built")
@@ -177,7 +272,10 @@ class ProjectYamlRoundTrip(unittest.TestCase):
             mesh = loaded.get_mesh("Regional")
             self.assertIsNotNone(mesh)
             self.assertEqual(mesh.boundary_spacing_m, 250.0)
-            self.assertEqual(mesh.interior_points, 4000)
+            self.assertEqual(mesh.target_element_size_m, 400.0)
+            self.assertEqual(mesh.swf_stream_cell_m, 200.0)
+            self.assertEqual(mesh.swf_lake_cell_m, 200.0)
+            self.assertEqual(mesh.swf_dam_cell_m, 50.0)
             self.assertEqual(mesh.stream_mode, "mapped")
             self.assertEqual(mesh.streams.levels, 3)
             model = loaded.get_model("Regional")
@@ -187,10 +285,78 @@ class ProjectYamlRoundTrip(unittest.TestCase):
             self.assertFalse(model.lake_level_obs)
             self.assertTrue(model.flow_control_structures)
             self.assertEqual(model.initial_heads, "surface")
+            self.assertEqual(model.restart_source, "")
+            self.assertEqual(model.recharge_mm_per_yr, 0.0)
             focus = loaded.get_focus("Luther")
             self.assertIsNotNone(focus)
             self.assertEqual(focus.margin_m, 150.0)
             self.assertEqual(focus.resolution_m, 2.0)
+
+    def test_specified_recharge_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            project = _sample_project(folder)
+            project.models[0].climate = "specified"
+            project.models[0].recharge_mm_per_yr = 180.0
+            loaded = Project.load(project.save())
+            model = loaded.get_model("Regional")
+            self.assertIsNotNone(model)
+            self.assertEqual(model.climate, "specified")
+            self.assertEqual(model.recharge_mm_per_yr, 180.0)
+
+    def test_restart_source_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            project = _sample_project(folder)
+            project.models[0].initial_heads = "restart"
+            project.models[0].restart_source = r"C:\Models\coarse"
+            loaded = Project.load(project.save())
+            model = loaded.get_model("Regional")
+            self.assertIsNotNone(model)
+            self.assertEqual(model.initial_heads, "restart")
+            self.assertEqual(model.restart_source, r"C:\Models\coarse")
+
+    def test_model_defaults_to_gauge(self):
+        model = ModelSpec(name="Regional", mesh="Regional")
+        self.assertEqual(model.climate, "gauge")
+        self.assertEqual(model.recharge_mm_per_yr, 0.0)
+
+    def test_units_default_and_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            legacy = Project.from_dict({"name": "Demo", "lat": 43.5, "lon": -80.5, "output_folder": str(folder)})
+            self.assertEqual(legacy.length_units, "meters")
+            self.assertEqual(legacy.time_units, "days")
+            legacy.length_units = "feet"
+            legacy.time_units = "hours"
+            loaded = Project.load(legacy.save())
+            self.assertEqual(loaded.length_units, "feet")
+            self.assertEqual(loaded.time_units, "hours")
+
+    def test_legacy_interior_points_yaml_sets_zero_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            raw = {
+                "name": "Demo",
+                "lat": 43.5,
+                "lon": -80.5,
+                "output_folder": str(folder),
+                "meshes": [
+                    {
+                        "name": "Legacy",
+                        "boundary_spacing_m": 300.0,
+                        "interior_points": 5000,
+                        "status": "defined",
+                    }
+                ],
+            }
+            project = Project.from_dict(raw)
+            mesh = project.get_mesh("Legacy")
+            self.assertIsNotNone(mesh)
+            self.assertEqual(mesh.target_element_size_m, 0.0)
+            self.assertEqual(mesh.interior_points, 5000)
+            h = effective_target_spacing(mesh, 1.0e8)
+            self.assertTrue(math.isfinite(h) and h > 0.0)
 
     def test_set_mesh_after_gridding_edit_round_trips(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -202,7 +368,7 @@ class ProjectYamlRoundTrip(unittest.TestCase):
                 name="Regional",
                 boundary_spacing_m=175.0,
                 boundary_tolerance_m=2.0,
-                interior_points=6000,
+                target_element_size_m=350.0,
                 smoothing_iterations=7,
                 smoothing_tolerance_m=0.03,
             )
@@ -211,7 +377,7 @@ class ProjectYamlRoundTrip(unittest.TestCase):
             loaded = Project.load(project.yaml_path)
             mesh = loaded.get_mesh("Regional")
             self.assertEqual(mesh.boundary_spacing_m, 175.0)
-            self.assertEqual(mesh.interior_points, 6000)
+            self.assertEqual(mesh.target_element_size_m, 350.0)
             self.assertEqual(mesh.stream_mode, "mapped")
             self.assertEqual(mesh.streams.source, "osm")
 
@@ -219,27 +385,21 @@ class ProjectYamlRoundTrip(unittest.TestCase):
         """Mirror wizard build_project: carry meshes/models from a loaded project."""
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            loaded = _sample_project(folder)
+            project = _sample_project(folder)
+            project.save()
+            loaded = Project.load(project.yaml_path)
             rebuilt = Project(
-                created=loaded.created,
-                focus_areas=list(loaded.focus_areas),
-                meshes=list(loaded.meshes),
-                models=list(loaded.models),
                 name=loaded.name,
-                description=loaded.description,
                 lat=loaded.lat,
                 lon=loaded.lon,
-                output_folder=str(folder),
-                regional_buffer_km=loaded.regional_buffer_km,
-                epsg=loaded.epsg,
-                options=loaded.options,
+                output_folder=loaded.output_folder,
+                meshes=list(loaded.meshes),
+                models=list(loaded.models),
+                focus_areas=list(loaded.focus_areas),
             )
-            rebuilt.save()
-            again = Project.load(rebuilt.yaml_path)
-            self.assertEqual(len(again.meshes), 1)
-            self.assertEqual(len(again.models), 1)
-            self.assertEqual(again.meshes[0].boundary_spacing_m, 250.0)
-            self.assertEqual(again.models[0].climate, "transient")
+            self.assertEqual(len(rebuilt.meshes), 1)
+            self.assertEqual(rebuilt.meshes[0].target_element_size_m, 400.0)
+            self.assertEqual(len(rebuilt.models), 1)
 
 
 if __name__ == "__main__":

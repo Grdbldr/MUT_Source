@@ -1,4 +1,4 @@
-"""'Add streams...' dialog: find rivers; attach as CLN, map onto mesh for SWF, or rebuild with fixed stream nodes."""
+"""'Add streams (CLN)...' dialog: find rivers and attach as a CLN 1-D domain on a built GWF mesh."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from qgis.gui import QgsFileWidget
 from qgis.PyQt.QtCore import QUrl
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (
-    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -22,18 +21,12 @@ from qgis.PyQt.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QRadioButton,
     QSpinBox,
     QVBoxLayout,
 )
 
-from ..core.mesh import mesh_outputs
 from ..core.project import STREAM_SOURCES, MeshSpec, Project, StreamOptions
 from ..core.qgis_project import (
-    bind_open_qgz,
-    populate_mesh,
-    refresh_qgz,
-    release_mesh_layers,
     release_streams_preview,
     streams_layer,
 )
@@ -41,7 +34,7 @@ from ..core.settings_persist import merge_mesh_streams
 from ..core.streams import SOURCE_LABELS
 from .focus_dialog import FocusAreaDialog
 from .settings_ui import remember_name, select_combo_name
-from .task import ClnExportTask, MeshTask, StreamMapTask, StreamsTask
+from .task import ClnExportTask, StreamsTask
 from .wizard import SETTINGS, _spin
 
 
@@ -56,30 +49,30 @@ def _int_spin(lo: int, hi: int, value: int, step: int = 1, suffix: str = "") -> 
 
 
 class StreamsDialog(QDialog):
-    def __init__(self, iface) -> None:
-        super().__init__(iface.mainWindow())
+    def __init__(self, iface, embedded: bool = False) -> None:
+        super().__init__(None if embedded else iface.mainWindow())
         self.iface = iface
-        self.setWindowTitle("MUT Model Builder: add streams")
-        self.resize(720, 720)
+        self.embedded = embedded
+        self.ranking_donor = None
+        self.setWindowTitle("MUT Model Builder: add streams (CLN)")
+        self.resize(720, 640)
         self.project: Project | None = None
-        self.task: MeshTask | None = None
         self.stream_task: StreamsTask | None = None
         self.cln_task: ClnExportTask | None = None
-        self.map_task: StreamMapTask | None = None
         self._last_network = None
 
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "Add rivers and streams to a <b>built</b> mesh under <tt>2_mesh/&lt;name&gt;/</tt>. "
-            "Find streams, then either attach them as a <b>CLN</b> 1-D domain, "
-            "<b>map</b> them onto the existing mesh for <b>SWF</b> (.nchos, no remesh), "
-            "or <b>rebuild</b> the mesh with fixed stream nodes for <b>SWF</b>. "
-            "CLN is optional. Build the mesh first with <b>New mesh...</b> if none exist yet."
+            "Optional 1-D <b>CLN</b> rivers on a built ground-surface mesh. The mesh itself already "
+            "carries rivers, lakes and dams for both GWF and SWF "
+            "(<b>Defining the Template Mesh</b>). Use this only when those rivers should also be CLN conduits. "
+            "Well screens are on this same section."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
         form = QFormLayout()
+        self.file_form = form
         self.yaml = QgsFileWidget()
         self.yaml.setFilter("Project files (*.yaml *.yml)")
         self.yaml.fileChanged.connect(self.load_project)
@@ -101,7 +94,7 @@ class StreamsDialog(QDialog):
 
         row = QHBoxLayout()
         self.build_button = QPushButton("Attach streams as CLN")
-        self.build_button.clicked.connect(self.build)
+        self.build_button.clicked.connect(self.attach_cln)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self.cancel)
         self.folder_button = QPushButton("Open mesh folder")
@@ -115,14 +108,25 @@ class StreamsDialog(QDialog):
         self.log.setReadOnly(True)
         layout.addWidget(self.progress)
         layout.addWidget(self.log, 1)
-        self.finished.connect(self._on_finished)
+        if embedded:
+            self._hide_file_row()
+        else:
+            self.finished.connect(self._on_finished)
 
-        start = FocusAreaDialog.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/streams_project", "", type=str)
+        start = None if embedded else (
+            FocusAreaDialog.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/streams_project", "", type=str)
+        )
         if not start:
             start = QgsSettings().value(f"{SETTINGS}/mesh_project", "", type=str)
         if start and Path(start).is_file():
             self.yaml.setFilePath(str(start))
         self.update_buttons()
+
+    def _hide_file_row(self) -> None:
+        self.yaml.hide()
+        label = self.file_form.labelForField(self.yaml)
+        if label is not None:
+            label.hide()
 
     def _on_finished(self, _result: int = 0) -> None:
         self.persist_settings()
@@ -131,31 +135,14 @@ class StreamsDialog(QDialog):
     def _streams_box(self) -> QGroupBox:
         box = QGroupBox("Stream options")
         form = QFormLayout(box)
-
-        self.mode_cln = QRadioButton("Keep current mesh — attach as CLN (1-D domain)")
-        self.mode_cln.setToolTip(
-            "Does not remesh. Writes Streams_CLN.xyzList beside the mesh; Build MUT project emits "
-            "cln mesh intersection so MUT splits segments at GWF cells."
-        )
-        self.mode_mapped = QRadioButton("Keep current mesh — map onto mesh for SWF (.nchos)")
-        self.mode_mapped.setToolTip(
-            "Does not remesh and does not create CLN. Snaps ranked streams onto existing mesh nodes "
-            "(shortest paths along triangle edges) and writes .nchos for SWF choose cells from gb nodes."
-        )
-        self.mode_embedded = QRadioButton("Rebuild mesh with fixed stream nodes for SWF")
-        self.mode_embedded.setToolTip(
-            "Rebuilds the Delaunay mesh with fixed nodes along rivers and mesh edges along them "
-            "(for SWF choose cells from gb nodes). Does not create CLN."
-        )
-        self.mode_cln.setChecked(True)
-        self.mode_group = QButtonGroup(box)
-        self.mode_group.addButton(self.mode_cln)
-        self.mode_group.addButton(self.mode_mapped)
-        self.mode_group.addButton(self.mode_embedded)
-        form.addRow(self.mode_cln)
-        form.addRow(self.mode_mapped)
-        form.addRow(self.mode_embedded)
-        self.mode_group.buttonClicked.connect(lambda _b: self.update_buttons())
+        self.stream_form = form
+        if self.embedded:
+            flag = QLabel(
+                "River source, levels, and names come from Defining the Template Mesh. "
+                "Stream node spacing here is the CLN vertex spacing."
+            )
+            flag.setWordWrap(True)
+            form.addRow(flag)
 
         self.stream_source = QComboBox()
         for key in STREAM_SOURCES:
@@ -178,8 +165,7 @@ class StreamsDialog(QDialog):
         self.stream_spacing = _spin(0, 100000, 0, 0, " m", 50)
         self.stream_spacing.setSpecialValueText("same as the boundary spacing")
         self.stream_spacing.setToolTip(
-            "Distance between CLN vertices, mapped samples, or fixed mesh nodes along the streams "
-            "(default: boundary spacing)"
+            "Distance between CLN vertices along the streams (default: boundary spacing)"
         )
         form.addRow("Stream node spacing", self.stream_spacing)
         self.main_river = QLineEdit()
@@ -205,6 +191,19 @@ class StreamsDialog(QDialog):
         self.stream_summary.setWordWrap(True)
         form.addRow(self.stream_summary)
         self.stream_source_changed()
+        if self.embedded:
+            for widget in (
+                self.stream_source,
+                self.stream_levels,
+                self.stream_min_length,
+                self.main_river,
+                self.include_canals,
+                self.dem_threshold,
+            ):
+                widget.hide()
+                label = form.labelForField(widget)
+                if label is not None:
+                    label.hide()
         return box
 
     def stream_source_changed(self) -> None:
@@ -213,6 +212,18 @@ class StreamsDialog(QDialog):
         self.include_canals.setEnabled(source in ("auto", "osm"))
 
     def stream_options(self) -> StreamOptions:
+        donor_fn = getattr(self, "ranking_donor", None)
+        donor = donor_fn() if donor_fn is not None else None
+        if donor is not None:
+            return StreamOptions(
+                source=donor.source,
+                levels=donor.levels,
+                min_length_km=donor.min_length_km,
+                spacing_m=self.stream_spacing.value(),
+                main_river=donor.main_river,
+                include_canals=donor.include_canals,
+                dem_threshold_km2=donor.dem_threshold_km2,
+            )
         return StreamOptions(
             source=self.stream_source.currentData(),
             levels=self.stream_levels.value(),
@@ -223,13 +234,7 @@ class StreamsDialog(QDialog):
             dem_threshold_km2=self.dem_threshold.value(),
         )
 
-    def set_stream_options(self, opts: StreamOptions | None, stream_mode: str = "cln") -> None:
-        if stream_mode == "embedded":
-            self.mode_embedded.setChecked(True)
-        elif stream_mode == "mapped":
-            self.mode_mapped.setChecked(True)
-        else:
-            self.mode_cln.setChecked(True)
+    def set_stream_options(self, opts: StreamOptions | None) -> None:
         if opts is None:
             return
         self.stream_source.setCurrentIndex(max(0, self.stream_source.findData(opts.source)))
@@ -239,13 +244,6 @@ class StreamsDialog(QDialog):
         self.main_river.setText(opts.main_river)
         self.include_canals.setChecked(opts.include_canals)
         self.dem_threshold.setValue(opts.dem_threshold_km2)
-
-    def stream_mode(self) -> str:
-        if self.mode_embedded.isChecked():
-            return "embedded"
-        if self.mode_mapped.isChecked():
-            return "mapped"
-        return "cln"
 
     def has_ranked_streams(self) -> bool:
         if self._last_network is not None:
@@ -294,10 +292,11 @@ class StreamsDialog(QDialog):
         self.update_buttons()
 
     def busy(self) -> bool:
-        return any(t is not None for t in (self.task, self.stream_task, self.cln_task, self.map_task))
+        return any(t is not None for t in (self.stream_task, self.cln_task))
 
     def append(self, text: str) -> None:
         self.log.appendPlainText(text)
+        QgsApplication.processEvents()
 
     def mesh_name(self) -> str:
         return self.name.currentText().strip()
@@ -346,7 +345,7 @@ class StreamsDialog(QDialog):
             remember_name("streams_last", name)
         spec = self.project.get_mesh(name) if self.project and name else None
         if spec is not None:
-            self.set_stream_options(spec.streams, spec.stream_mode if spec.stream_mode != "none" else "cln")
+            self.set_stream_options(spec.streams)
         self.refresh_summary()
 
     def persist_settings(self) -> None:
@@ -357,7 +356,7 @@ class StreamsDialog(QDialog):
         if existing is None:
             return
         try:
-            spec = merge_mesh_streams(existing, self.stream_options(), self.stream_mode())
+            spec = merge_mesh_streams(existing, self.stream_options(), "cln")
             self.project.set_mesh(spec)
             self.project.save()
             remember_name("streams_last", spec.name)
@@ -366,24 +365,27 @@ class StreamsDialog(QDialog):
 
     def trial_spec(self) -> MeshSpec:
         existing = self.project.get_mesh(self.mesh_name()) if self.project and self.mesh_name() else None
-        mode = self.stream_mode()
         if existing is None:
             return MeshSpec(
                 name=self.mesh_name() or "mesh",
                 streams=self.stream_options(),
-                stream_mode=mode,
+                stream_mode="cln",
             )
         return MeshSpec(
             name=existing.name,
             boundary_spacing_m=existing.boundary_spacing_m,
             boundary_tolerance_m=existing.boundary_tolerance_m,
+            target_element_size_m=existing.target_element_size_m,
             interior_points=existing.interior_points,
             smoothing_iterations=existing.smoothing_iterations,
             smoothing_tolerance_m=existing.smoothing_tolerance_m,
             fixed_points_file=existing.fixed_points_file,
             streams=self.stream_options(),
-            stream_mode=mode,
+            stream_mode="cln",
             cln_xyz_file=existing.cln_xyz_file,
+            swf_dam_cell_m=existing.swf_dam_cell_m,
+            swf_lake_cell_m=existing.swf_lake_cell_m,
+            swf_stream_cell_m=existing.swf_stream_cell_m,
             status=existing.status,
             created=existing.created,
         )
@@ -402,7 +404,7 @@ class StreamsDialog(QDialog):
         if existing is None and self.mesh_name():
             bits.append("<b>Mesh name is not a built mesh in this project.</b>")
         elif not built:
-            bits.append("<b>No built meshes yet — use New mesh... first.</b>")
+            bits.append("<b>No built meshes yet — build one under Defining the Template Mesh.</b>")
         elif existing is not None:
             bits.append(
                 f"Selected: {existing.name} (stream_mode={existing.stream_mode or 'none'}); "
@@ -414,7 +416,6 @@ class StreamsDialog(QDialog):
         if not hasattr(self, "build_button"):
             return
         busy = self.busy()
-        mode = self.stream_mode()
         existing = self.project.get_mesh(self.mesh_name()) if self.project and self.mesh_name() else None
         mesh_built = (
             existing is not None
@@ -422,97 +423,18 @@ class StreamsDialog(QDialog):
             and self.project is not None
             and (self.project.mesh_dir(existing) / f"{existing.slug}.grd").exists()
         )
-        if mode == "cln":
-            self.build_button.setText("Attach streams as CLN")
-            can = (
-                self.project is not None
-                and not busy
-                and bool(self.mesh_name())
-                and mesh_built
-                and self.has_ranked_streams()
-            )
-            self.build_button.setEnabled(can)
-        elif mode == "mapped":
-            self.build_button.setText("Map streams to mesh")
-            self.build_button.setEnabled(
-                self.project is not None
-                and not busy
-                and bool(self.mesh_name())
-                and mesh_built
-                and self.has_ranked_streams()
-            )
-        else:
-            self.build_button.setText("Rebuild mesh with streams")
-            self.build_button.setEnabled(
-                self.project is not None and not busy and bool(self.mesh_name()) and mesh_built
-            )
+        self.build_button.setEnabled(
+            self.project is not None
+            and not busy
+            and bool(self.mesh_name())
+            and mesh_built
+            and self.has_ranked_streams()
+        )
         self.find_button.setEnabled(self.project is not None and not busy and mesh_built)
         self.cancel_button.setEnabled(busy)
         self.folder_button.setEnabled(
             existing is not None and self.project is not None and self.project.mesh_dir(existing).exists()
         )
-
-    def build(self) -> None:
-        if self.project is None or not self.mesh_name() or self.busy():
-            return
-        mode = self.stream_mode()
-        if mode == "cln":
-            self.attach_cln()
-            return
-        if mode == "mapped":
-            self.map_streams()
-            return
-        existing = self.project.get_mesh(self.mesh_name())
-        if existing is None or existing.status != "built":
-            QMessageBox.warning(self, "Streams", "Choose a built mesh first.")
-            return
-        answer = QMessageBox.question(
-            self,
-            "Mesh",
-            f"Rebuild '{existing.name}' with fixed stream nodes? This replaces the triangulation.",
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        spec = self.trial_spec()
-        spec.stream_mode = "embedded"
-        if self._last_network is None and not self.has_ranked_streams():
-            QMessageBox.warning(self, "Streams", "Find streams first, then rebuild.")
-            return
-        self._cancel_logged = False
-        release_mesh_layers(QgsProject.instance(), self.project, spec)
-        self.task = MeshTask(self.project, spec)
-        self.task.message.connect(self.append)
-        self.task.progressChanged.connect(lambda pct: self.progress.setValue(int(pct)))
-        self.task.completed.connect(self.on_built)
-        self.progress.setValue(0)
-        self.update_buttons()
-        QgsApplication.taskManager().addTask(self.task)
-
-    def map_streams(self) -> None:
-        if self.project is None or not self.mesh_name() or self.busy():
-            return
-        existing = self.project.get_mesh(self.mesh_name())
-        if existing is None or existing.status != "built":
-            QMessageBox.warning(
-                self,
-                "Map streams",
-                "Build the regional mesh first (New mesh...), then map streams onto it for SWF.",
-            )
-            return
-        if not self.has_ranked_streams():
-            QMessageBox.warning(self, "Map streams", "Find streams first, then map onto the mesh.")
-            return
-        spec = self.trial_spec()
-        spec.stream_mode = "mapped"
-        self._cancel_logged = False
-        release_mesh_layers(QgsProject.instance(), self.project, spec)
-        self.map_task = StreamMapTask(self.project, spec, network=self._last_network)
-        self.map_task.message.connect(self.append)
-        self.map_task.progressChanged.connect(lambda pct: self.progress.setValue(int(pct)))
-        self.map_task.completed.connect(self.on_mapped)
-        self.progress.setValue(0)
-        self.update_buttons()
-        QgsApplication.taskManager().addTask(self.map_task)
 
     def attach_cln(self) -> None:
         if self.project is None or not self.mesh_name() or self.busy():
@@ -522,7 +444,7 @@ class StreamsDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "CLN",
-                "Build the regional mesh first (New mesh...), then attach streams as CLN.",
+                "Build the regional mesh first (New GWF mesh...), then attach streams as CLN.",
             )
             return
         spec = self.trial_spec()
@@ -554,53 +476,8 @@ class StreamsDialog(QDialog):
             self.append(snippet.read_text(encoding="utf-8"))
         self.refresh_summary()
 
-    def on_mapped(self, ok: bool) -> None:
-        task, self.map_task = self.map_task, None
-        self.update_buttons()
-        if task is None:
-            return
-        if not ok or task.result is None:
-            self.append(task.error or "Stream mapping failed.")
-            return
-        self.project = task.project
-        remember_name("streams_last", task.spec.name)
-        populate_mesh(QgsProject.instance(), task.project, task.spec)
-        try:
-            self.append(refresh_qgz(task.project))
-        except (RuntimeError, OSError, ValueError) as exc:
-            self.append(str(exc))
-        bind_open_qgz(task.project)
-        snippet = task.result.outputs.get("snippet")
-        if snippet is not None and Path(snippet).exists():
-            self.append(f"SWF .nchos written; MUT instructions: {snippet}")
-            self.append(Path(snippet).read_text(encoding="utf-8"))
-        self.append(f"Mapped {task.result.n_stream_nodes:,} stream nodes on {task.result.n_paths} path(s)")
-        self.refresh_summary()
-
-    def on_built(self, ok: bool) -> None:
-        task, self.task = self.task, None
-        self.update_buttons()
-        if task is None:
-            return
-        if not ok or task.result is None:
-            self.append(task.error or "Mesh rebuild failed.")
-            return
-        populate_mesh(QgsProject.instance(), task.project, task.spec)
-        try:
-            self.append(refresh_qgz(task.project))
-        except (RuntimeError, OSError, ValueError) as exc:
-            self.append(str(exc))
-        bind_open_qgz(task.project)
-        snippet = mesh_outputs(task.project, task.spec)["snippet"]
-        self.append(f"MUT instructions: {snippet}")
-        if snippet.exists():
-            self.append(snippet.read_text(encoding="utf-8"))
-        self.project = task.project
-        remember_name("streams_last", task.spec.name)
-        self.refresh_summary()
-
     def cancel(self) -> None:
-        tasks = [t for t in (self.task, self.stream_task, self.cln_task, self.map_task) if t is not None]
+        tasks = [t for t in (self.stream_task, self.cln_task) if t is not None]
         if not tasks:
             return
         if not getattr(self, "_cancel_logged", False):

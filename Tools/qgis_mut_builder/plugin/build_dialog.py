@@ -12,6 +12,7 @@ from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -25,8 +26,8 @@ from qgis.PyQt.QtWidgets import (
 
 from ..core.cln_export import cln_files, has_stream_geometry, stream_preview_candidates
 from ..core.flow_control import load_matched_dams
-from ..core.mut_build import nchos_paths
-from ..core.project import Project, slugify
+from ..core.mut_build import gauge_uniform_recharge, nchos_paths
+from ..core.project import CLIMATE_MODES, Project, slugify
 from ..core.settings_persist import merge_model_settings
 from .focus_dialog import FocusAreaDialog
 from .settings_ui import remember_name, select_combo_name
@@ -35,9 +36,10 @@ from .wizard import SETTINGS
 
 
 class BuildMutDialog(QDialog):
-    def __init__(self, iface) -> None:
-        super().__init__(iface.mainWindow())
+    def __init__(self, iface, embedded: bool = False) -> None:
+        super().__init__(None if embedded else iface.mainWindow())
         self.iface = iface
+        self.embedded = embedded
         self.setWindowTitle("MUT Model Builder: build MUT project")
         self.resize(640, 560)
         self.project: Project | None = None
@@ -49,13 +51,14 @@ class BuildMutDialog(QDialog):
             "Creates a starter MODFLOW-USG model folder under <tt>3_models/&lt;name&gt;/</tt> with "
             "<tt>_build.mut</tt>, <tt>_post.mut</tt>, and elevation list files sampled from the regional surfaces onto the mesh nodes. "
             "Streams: <b>CLN</b> only if attached as a 1-D domain; <b>SWF</b> "
-            "<tt>choose cells from gb nodes</tt> when streams were mapped onto the mesh or rebuilt with fixed stream nodes. "
+            "<tt>choose cells from gb nodes</tt> when streams were mapped onto the mesh or rebuilt with embedded stream edges. "
             "Does not run <tt>mut.exe</tt>."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
         form = QFormLayout()
+        self.file_form = form
         self.yaml = QgsFileWidget()
         self.yaml.setFilter("Project files (*.yaml *.yml)")
         self.yaml.fileChanged.connect(self.load_project)
@@ -79,24 +82,58 @@ class BuildMutDialog(QDialog):
         self.include_nchos.setChecked(True)
         form.addRow("", self.include_nchos)
         self.climate = QComboBox()
+        self.climate.addItem("Downstream gauge (mean Q / domain area)", "gauge")
         self.climate.addItem("Long-term average P−ET (TR spin-up)", "average")
         self.climate.addItem("Transient monthly (P → SWF RCH, PET → GWF EVT)", "transient")
+        self.climate.addItem("Specified recharge rate", "specified")
         self.climate.addItem("None (steady SS, no climate BCs)", "none")
-        form.addRow("Climate forcing", self.climate)
+        self.climate.setToolTip(
+            "Default: downstream-gauge mean flow divided by the model area, applied as one "
+            "recharge rate on every cell. If no gauge is available, choose another condition."
+        )
+        form.addRow("Climate Condition", self.climate)
+        self.recharge_label = QLabel("Recharge")
+        self.recharge = QDoubleSpinBox()
+        self.recharge.setRange(0.0, 10000.0)
+        self.recharge.setDecimals(2)
+        self.recharge.setSingleStep(10.0)
+        self.recharge.setSuffix(" mm/yr")
+        self.recharge.setToolTip(
+            "Constant recharge applied to every cell (mm/yr). The model file stores the rate in m/d."
+        )
+        form.addRow(self.recharge_label, self.recharge)
+        self.gauge_note = QLabel("")
+        self.gauge_note.setWordWrap(True)
+        form.addRow(self.gauge_note)
         self.initial_heads = QComboBox()
         self.initial_heads.addItem("Hydro (drain-anchored WT + lake/stream SWF)", "hydro")
         self.initial_heads.addItem("Surface (legacy: land surface + thin film)", "surface")
+        self.initial_heads.addItem("Starting heads from another run", "restart")
         self.initial_heads.setToolTip(
             "Hydro (default): GWF water table from stream/lake drains and climate-scaled "
             "upland depth-to-water; SWF depths from lake spill, stream channel, or thin film. "
             "Writes GWF_InitialHeads.csv / SWF_InitialHeads.csv. "
-            "Surface: gwf initial head equals surface elevation and SWF depth 1e-4 m."
+            "Surface: gwf initial head equals surface elevation and SWF depth 1e-4 m. "
+            "Starting heads from another run: copy or 3D-krige final heads from the source "
+            "folder onto this model's grid (mut.exe must already have written the cell centres) "
+            "and load them with initial head from csv file."
         )
+        self.initial_heads.currentIndexChanged.connect(self._on_initial_heads_changed)
         form.addRow("Initial heads", self.initial_heads)
+        self.restart_source_label = QLabel("Source run")
+        self.restart_source = QgsFileWidget()
+        self.restart_source.setStorageMode(QgsFileWidget.StorageMode.GetDirectory)
+        self.restart_source.setToolTip(
+            "Completed model folder. It needs each included domain's grid and "
+            "*_FinalHeads.csv. This model's folder must already contain cell centres from mut.exe."
+        )
+        self.restart_source.fileChanged.connect(self._on_restart_source_changed)
+        form.addRow(self.restart_source_label, self.restart_source)
         layout.addLayout(form)
 
         lake_box = QGroupBox("Lake Levels")
         lake_form = QFormLayout(lake_box)
+        self.lake_form = lake_form
         self.lake_level_obs = QCheckBox("Observation Points")
         self.lake_level_obs.setChecked(True)
         self.lake_level_obs.setToolTip(
@@ -110,12 +147,14 @@ class BuildMutDialog(QDialog):
 
         fcs_box = QGroupBox("Flow control structures")
         fcs_form = QFormLayout(fcs_box)
+        self.fcs_form = fcs_form
         self.flow_control = QCheckBox("Apply to recognized dams")
         self.flow_control.setChecked(False)
         self.flow_control.setToolTip(
             "SWF drain-return (MUT swf drain return / MODFLOW-USG DRT) at matched dams: "
             "upstream deepest lake cell spills to a downstream stream node when head exceeds "
-            "the published target crest (else DEM lake level). Writes "
+            "the control stage (Find dams inventory when present, else published target, else DEM lake level). "
+            "The invert is recorded in a comment and is not the drain elevation. Writes "
             "SWF_FlowControlStructures.instructions. Requires SWF and ranked streams."
         )
         fcs_form.addRow("", self.flow_control)
@@ -143,11 +182,18 @@ class BuildMutDialog(QDialog):
         self.log.setReadOnly(True)
         layout.addWidget(self.progress)
         layout.addWidget(self.log, 1)
-        self.finished.connect(self._on_finished)
+        if not embedded:
+            self.finished.connect(self._on_finished)
 
-        start = FocusAreaDialog.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/build_project", "", type=str)
+        start = None if embedded else (
+            FocusAreaDialog.open_project_yaml() or QgsSettings().value(f"{SETTINGS}/build_project", "", type=str)
+        )
         if start and Path(start).is_file():
             self.yaml.setFilePath(str(start))
+        self.climate.currentIndexChanged.connect(self._on_climate_changed)
+        self.recharge.valueChanged[float].connect(self._on_climate_changed)
+        self._sync_climate_fields()
+        self._sync_restart_source()
         self.update_buttons()
 
     def _on_finished(self, _result: int = 0) -> None:
@@ -267,14 +313,13 @@ class BuildMutDialog(QDialog):
             self.model_name.setEditText(model.name)
 
             self.include_swf.setChecked(model.include_swf)
-            idx = self.climate.findData(model.climate)
-            if idx >= 0:
-                self.climate.setCurrentIndex(idx)
             idx = self.initial_heads.findData(model.initial_heads)
             if idx >= 0:
                 self.initial_heads.setCurrentIndex(idx)
+            self._restore_restart_source(model.restart_source)
 
             self._update_capability_flags()
+            self._restore_climate(model)
             # Restore saved flags after enabling/disabling (disabled widgets force False).
             if self.include_cln.isEnabled():
                 self.include_cln.setChecked(model.include_cln)
@@ -317,8 +362,6 @@ class BuildMutDialog(QDialog):
         if self.project is None:
             return False
         sources = self.project.surfaces_dir / "sources.json"
-        if not sources.is_file():
-            return False
         try:
             return bool(load_matched_dams(sources))
         except (OSError, ValueError, TypeError, KeyError):
@@ -328,18 +371,23 @@ class BuildMutDialog(QDialog):
         """Enable/disable options from mesh/files; optionally set heuristic defaults for a new model."""
         spec = self.current_mesh()
         if self.project is None or spec is None:
+            self._set_gauge_item_enabled(False)
+            if self.climate.currentData() == "gauge":
+                self.climate.setCurrentIndex(-1)
+                self._sync_climate_fields()
             return
         nchos = nchos_paths(self.project, spec)
         cln = cln_files(self.project, spec)
         can_export_cln = has_stream_geometry(self.project, spec)
         swf_streams = spec.stream_mode in ("embedded", "mapped")
-        climate = self.project.output_path / "1_data" / "climate" / "climate.json"
 
         self.include_cln.setEnabled(bool(cln) or spec.stream_mode == "cln" or (can_export_cln and not swf_streams))
         self.include_nchos.setEnabled(bool(nchos))
         have_lakes = self._have_lakes()
         self.lake_level_obs.setEnabled(self.include_swf.isChecked() and have_lakes)
         self.flow_control.setEnabled(self.include_swf.isChecked() and self._have_dams())
+        gauge = self._gauge_info()
+        self._set_gauge_item_enabled(gauge is not None)
 
         if not apply_heuristics:
             if not self.include_cln.isEnabled():
@@ -362,20 +410,81 @@ class BuildMutDialog(QDialog):
             self.include_nchos.setChecked(False)
         elif nchos:
             self.include_nchos.setChecked(True)
-        if climate.exists():
-            idx = self.climate.findData("average")
-            if idx >= 0:
-                self.climate.setCurrentIndex(idx)
-        else:
-            idx = self.climate.findData("none")
-            if idx >= 0:
-                self.climate.setCurrentIndex(idx)
         if self.lake_level_obs.isEnabled():
             self.lake_level_obs.setChecked(True)
         else:
             self.lake_level_obs.setChecked(False)
         if not self.flow_control.isEnabled():
             self.flow_control.setChecked(False)
+        if gauge is not None:
+            idx = self.climate.findData("gauge")
+            if idx >= 0:
+                self.climate.setCurrentIndex(idx)
+        else:
+            self.climate.setCurrentIndex(-1)
+        self._sync_climate_fields()
+
+    def _gauge_info(self) -> dict | None:
+        spec = self.current_mesh()
+        if self.project is None or spec is None:
+            return None
+        try:
+            return gauge_uniform_recharge(self.project, spec)
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+    def _set_gauge_item_enabled(self, enabled: bool) -> None:
+        idx = self.climate.findData("gauge")
+        if idx < 0:
+            return
+        item = self.climate.model().item(idx)
+        if item is not None:
+            item.setEnabled(enabled)
+
+    def _restore_climate(self, model) -> None:
+        self.recharge.setValue(float(model.recharge_mm_per_yr))
+        idx = self.climate.findData(model.climate)
+        item = self.climate.model().item(idx) if idx >= 0 else None
+        if item is not None and item.isEnabled():
+            self.climate.setCurrentIndex(idx)
+        elif model.climate == "gauge":
+            self.climate.setCurrentIndex(-1)
+        self._sync_climate_fields()
+
+    def _on_climate_changed(self, *_args) -> None:
+        self._sync_climate_fields()
+        if not self._applying_model:
+            self._write_summary()
+
+    def _sync_climate_fields(self, *_args) -> None:
+        mode = self.climate.currentData()
+        show_rate = mode == "specified"
+        self.recharge_label.setVisible(show_rate)
+        self.recharge.setVisible(show_rate)
+        show_gauge = mode == "gauge"
+        self.gauge_note.setVisible(show_gauge)
+        if show_gauge:
+            info = self._gauge_info()
+            if info is None:
+                self.gauge_note.setText("No downstream gauge with a positive mean discharge.")
+            else:
+                g = info["gauge"]
+                agency = str(g.get("agency") or "").upper()
+                sid = str(g.get("station_id") or "")
+                name = str(g.get("station_name") or "")
+                label = f"{agency} {sid}".strip()
+                if name:
+                    label += f" ({name})"
+                self.gauge_note.setText(
+                    f"{label}: mean Q = {info['q_m3s']:.3f} m³/s, "
+                    f"area = {info['area_m2'] / 1.0e6:.3f} km², "
+                    f"recharge = {info['rate_mm_per_yr']:.1f} mm/yr "
+                    f"({info['rate_m_per_d']:.6g} m/d)"
+                )
+        else:
+            self.gauge_note.clear()
+        if not self._applying_model:
+            self.update_buttons()
 
     def _write_summary(self) -> None:
         spec = self.current_mesh()
@@ -413,8 +522,8 @@ class BuildMutDialog(QDialog):
             bits.append(f"Stream .nchos: {len(nchos)} file(s)")
         if not cln and not nchos and not can_export_cln and spec.stream_mode == "none":
             bits.append(
-                "No stream attachments on this mesh. Use <b>Add streams...</b> → Find streams, "
-                "then map onto mesh for SWF, rebuild with fixed stream nodes, or attach as CLN."
+                "No stream attachments on this mesh. On <b>Connected Linear Network (CLN) Domain</b>, "
+                "find streams, then map onto mesh for SWF, rebuild with embedded stream edges, or attach as CLN."
             )
         models = ", ".join(f"{m.name} ({m.status})" for m in self.project.models) or "none yet"
         bits.append(f"Models: {models}")
@@ -423,10 +532,25 @@ class BuildMutDialog(QDialog):
         climate_label = "yes" if climate.exists() else "<b>missing</b> (run regional model)"
         flows_label = "yes" if flows.exists() else "none"
         bits.append(f"Climate data: {climate_label}; outlet flows: {flows_label}")
+        mode = self.climate.currentData()
+        if self._gauge_info() is None and mode in (None, "gauge"):
+            bits.append(
+                "<b>Climate condition:</b> no downstream gauge is available. "
+                "Choose long-term average P−ET, transient monthly, a specified recharge rate, or none."
+            )
         if self._have_lakes():
             bits.append("Lake bathymetry: yes (observation points available)")
         else:
             bits.append("Lake bathymetry: <b>missing</b> (no lakes.geojson / lake_depth.tif)")
+        if self.initial_heads.currentData() == "restart":
+            source = self._restart_dir()
+            if source is None:
+                bits.append("<b>Initial heads:</b> choose the completed run folder.")
+            else:
+                bits.append(
+                    f"Initial heads from <b>{source.name}</b>. "
+                    "This model folder must already contain grid files from mut.exe."
+                )
         self.summary.setText("<br>".join(bits))
 
     def _sync_lake_obs(self, _checked: bool = False) -> None:
@@ -454,6 +578,46 @@ class BuildMutDialog(QDialog):
         if not enabled:
             self.flow_control.setChecked(False)
 
+    def _restart_dir(self) -> Path | None:
+        text = self.restart_source.filePath().strip()
+        if not text:
+            return None
+        path = Path(text)
+        return path if path.is_dir() else None
+
+    def _restore_restart_source(self, saved: str) -> None:
+        path = Path(saved) if saved else None
+        if path is not None and path.is_dir():
+            self.restart_source.setFilePath(str(path))
+        else:
+            remembered = QgsSettings().value(f"{SETTINGS}/restart_source", "", type=str)
+            if remembered and Path(remembered).is_dir():
+                self.restart_source.setFilePath(remembered)
+            else:
+                self.restart_source.setFilePath("")
+        self._sync_restart_source()
+
+    def _sync_restart_source(self) -> None:
+        show = self.initial_heads.currentData() == "restart"
+        self.restart_source_label.setVisible(show)
+        self.restart_source.setVisible(show)
+
+    def _on_initial_heads_changed(self, *_args) -> None:
+        self._sync_restart_source()
+        if not self._applying_model:
+            self._write_summary()
+        self.update_buttons()
+
+    def _on_restart_source_changed(self, _path: str = "") -> None:
+        if self.initial_heads.currentData() == "restart" and not self._applying_model:
+            self._write_summary()
+        self.update_buttons()
+
+    def _remember_restart_source(self) -> None:
+        source = self._restart_dir()
+        if source is not None:
+            QgsSettings().setValue(f"{SETTINGS}/restart_source", str(source))
+
     def persist_settings(self) -> None:
         """Write current Build MUT controls into project.yaml for the typed model name."""
         if self.project is None:
@@ -463,8 +627,11 @@ class BuildMutDialog(QDialog):
         if not name or spec is None:
             return
         existing = self.project.get_model(name)
-        # Only persist when the model already exists, or leave a defined stub for a new named model
-        # that the user configured (so reopen restores checkboxes before the first build).
+        climate = self.climate.currentData()
+        if climate not in CLIMATE_MODES:
+            if existing is None:
+                return
+            climate = existing.climate
         try:
             model = merge_model_settings(
                 existing,
@@ -473,28 +640,44 @@ class BuildMutDialog(QDialog):
                 include_swf=self.include_swf.isChecked(),
                 include_cln=self.include_cln.isChecked(),
                 include_stream_nchos=self.include_nchos.isChecked(),
-                climate=self.climate.currentData() or "average",
+                climate=climate,
+                recharge_mm_per_yr=float(self.recharge.value()),
                 lake_level_obs=self.lake_level_obs.isChecked(),
                 flow_control_structures=self.flow_control.isChecked(),
                 initial_heads=self.initial_heads.currentData() or "hydro",
+                restart_source=self.restart_source.filePath().strip(),
                 status=existing.status if existing else "defined",
             )
             self.project.set_model(model)
             self.project.save()
             remember_name("build_last_model", model.name)
             remember_name("build_last_mesh", spec.name)
+            self._remember_restart_source()
         except (OSError, ValueError, TypeError):
             pass
 
     def update_buttons(self) -> None:
         busy = self.task is not None
+        climate = self.climate.currentData()
+        if climate == "specified":
+            climate_ok = self.recharge.value() > 0.0
+        elif climate == "gauge":
+            climate_ok = self._gauge_info() is not None
+        else:
+            climate_ok = climate in ("average", "transient", "none")
+        restart_ok = self.initial_heads.currentData() != "restart" or self._restart_dir() is not None
         ready = (
             self.project is not None
             and self.current_mesh() is not None
             and bool(self.model_name_text())
             and (self.project.surfaces_dir / "ground_top.tif").exists()
+            and climate_ok
+            and restart_ok
         )
         self.build_button.setEnabled(ready and not busy)
+        proxy = getattr(self, "write_proxy", None)
+        if proxy is not None:
+            proxy.setEnabled(self.build_button.isEnabled())
         self.cancel_button.setEnabled(busy)
         model = self.project.get_model(self.model_name_text()) if self.project and self.model_name_text() else None
         self.folder_button.setEnabled(model is not None and self.project.model_dir(model).exists())
@@ -502,9 +685,16 @@ class BuildMutDialog(QDialog):
     def build(self) -> None:
         if self.project is None or self.task is not None:
             return
-        spec = self.current_mesh()
         name = self.model_name_text()
-        if spec is None or not name:
+        spec = self.current_mesh()
+        climate = self.climate.currentData()
+        if spec is None or not name or climate not in CLIMATE_MODES:
+            return
+        if climate == "specified" and self.recharge.value() <= 0.0:
+            return
+        if climate == "gauge" and self._gauge_info() is None:
+            return
+        if self.initial_heads.currentData() == "restart" and self._restart_dir() is None:
             return
         existing = self.project.get_model(name)
         if existing is not None and existing.status == "built":
@@ -518,14 +708,17 @@ class BuildMutDialog(QDialog):
             include_swf=self.include_swf.isChecked(),
             include_cln=self.include_cln.isChecked(),
             include_stream_nchos=self.include_nchos.isChecked(),
-            climate=self.climate.currentData() or "average",
+            climate=climate,
+            recharge_mm_per_yr=float(self.recharge.value()),
             lake_level_obs=self.lake_level_obs.isChecked(),
             flow_control_structures=self.flow_control.isChecked(),
             initial_heads=self.initial_heads.currentData() or "hydro",
+            restart_source=self.restart_source.filePath().strip(),
             status=existing.status if existing else "defined",
         )
         remember_name("build_last_model", name)
         remember_name("build_last_mesh", spec.name)
+        self._remember_restart_source()
         self.task = BuildMutTask(self.project, spec, model)
         self.task.message.connect(self.append)
         self.task.progressChanged.connect(lambda pct: self.progress.setValue(int(pct)))

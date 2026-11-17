@@ -1,0 +1,221 @@
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@@                                                @@
+@@  MUT version:   2026.001 RELEASE               @@                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
+@@  Run date:      20261103                       @@                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
+@@                                                @@
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+ 
+<--- Read:User input file: _build.mut
+ 
+---> New:Echo file: _buildo.eco                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             
+ 
+Stripping comments and blank lines...
+...done stripping comments.
+ 
+---> New:Stripped input file: _buildo.input                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           
+ 
+build modflow usg                                                                                                                                                                                       
+  
+  Initialize Modflow project files with prefix: Modflow                                                                                                                         
+  
+---> New:Modflow project file: Modflow.nam
+  
+---> New:Modflow project file: Modflow.bas
+  
+---> New:Modflow project file: Modflow.sms
+  
+---> New:Modflow project file: Modflow.oc
+  
+---> New:Modflow project file: Modflow.lpf
+  
+---> New:Modflow project file: Modflow.gwf.gsf
+  
+---> New:Modflow project file: Modflow.dis
+ 
+nodal control volumes                                                                                                                                                                                   
+*** Control volumes (i.e. modflow cells) will be centred at 2D mesh nodes
+ 
+2d mesh from gb                                                                                                                                                                                         
+<--- Read:GridBuilder file: coarse.grd
+---> New:Tecplot SZPLT file: TMPLTo.tecplot.szplt
+---> New:Tecplot SZPLT file: _buildo.TMPLT.tecplot.szplt
+Start stopwatch: BuildFaceTopologyFrommesh                                                                                                                                                              
+The current time is 07:49:41
+Building face topology from model domain...
+BuildFaceTopologyFrommesh elapsed (seconds):        0.                                                                                                                                                  
+Find outer boundary segments...
+Start stopwatch: BuildMeshCentredIaJa                                                                                                                                                                   
+The current time is 07:49:41
+ 
+  Generating cell connection arrays for domain TMPLT...
+BuildMeshCentredIaJa elapsed (seconds):        0.                                                                                                                                                       
+  
+---> New:Binary mesh file: TMPLT.MeshBIN
+ 
+generate swf domain                                                                                                                                                                                     
+
+top elevation                                                                                                                                                                                           
+ 
+In routine IaJa_CellGeometry_NodeCentred 
+  Generating cell connection arrays for domain SWFDomain...
+elevation constant                                                                                                                                                                                      
+    10.00000000000000           METERS
+end top elevation
+end generate swf domain instructions
+To File: _buildo.Modflow.SWF.CellGeometry.tecplot.dat
+  
+---> New:Modflow project file: Modflow.swf
+  
+---> New:QGIS csv cells file: SWF_cells.csv
+  
+---> New:DomainBIN file: Modflow.swf.DomainBIN
+ 
+generate layered gwf domain                                                                                                                                                                             
+ 
+In routine IaJa_CellGeometry_NodeCentred 
+  Generating cell connection arrays for domain GWFDomain...
+
+top elevation                                                                                                                                                                                           
+elevation constant                                                                                                                                                                                      
+    10.00000000000000           METERS
+end top elevation
+
+new layer                                                                                                                                                                                               
+layer name                                                                                                                                                                                              
+Top layer                                                                                                                                                                                               
+uniform sublayering                                                                                                                                                                                     
+Number of uniform sublayers    1
+elevation constant                                                                                                                                                                                      
+Layer base elevation     0.000000000000000          METERS
+end new layer
+end generate layered gwf domain
+To File: _buildo.Modflow.GWF.CellGeometry.tecplot.dat
+  
+---> New:DomainBIN file: Modflow.gwf.DomainBIN
+ 
+gwf materials database                                                                                                                                                                                  
+Materials file C:\MUT\MUT_Examples-main\_MUT_USERBIN\GWF.csv
+ 
+active domain                                                                                                                                                                                           
+gwf
+ 
+choose all cells                                                                                                                                                                                        
+GWF Cells chosen:          8
+ 
+chosen cells use gwf material number                                                                                                                                                                    
+Assigning all chosen GWF cells properties of material     4, 2D Hillslope 100 m length
+Kh_Kx:               1.470000E-04      METERS   SECONDS^(-1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    
+Kv_Kz:               1.470000E-04      METERS   SECONDS^(-1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    
+Specific Storage:    1.000000E-04      METERS^(-1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              
+Specific Yield:      0.300000          DIMENSIONLESS                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
+Porosity:            0.300000          DIMENSIONLESS (for average linear velocity)                                                                                                                                                                                                                                                                                                                                                                                                                                              
+Alpha:                1.00000          METERS^(-1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              
+Beta:                 5.00000          DIMENSIONLESS                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
+Sr:                  0.300000          DIMENSIONLESS                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
+Unsaturated Function Type:   Van Genuchten                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
+ 
+gwf initial head                                                                                                                                                                                        
+Assigning all chosen GWF cells starting heads of     9.000000000000000          METERS
+ 
+swf materials database                                                                                                                                                                                  
+Materials file C:\MUT\MUT_Examples-main\_MUT_USERBIN\SWF.csv
+ 
+active domain                                                                                                                                                                                           
+swf
+ 
+choose all zones                                                                                                                                                                                        
+SWF zone numbers currently chosen:
+	    1
+ 
+chosen zones use swf material number                                                                                                                                                                    
+Assigning all chosen SWF zones properties of material     2, 2D Hillslope 100 m length
+Manning's Coefficient:        5.480000E-02      METERS^(-1/3)  SECONDS                                                                                                                                                                                                                                                                                                                                                                                                                                                          
+Depression Storage Height:    0.100000          METERS                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
+Obstruction Storage Height:    0.00000          METERS                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
+SWF Smoothing Depth 1:        1.000000E-06      METERS                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
+SWF Smoothing Depth 2:        1.000000E-06      METERS                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
+ 
+choose all cells                                                                                                                                                                                        
+SWF Cells chosen:          4
+ 
+swf initial depth                                                                                                                                                                                       
+Assigning all chosen SWF cells a starting depth of    0.1000000000000000          METERS
+ 
+stress period                                                                                                                                                                                           
+Stress period        1
+Type: TR
+Duration:   1.000000E-03      SECONDS
+Starting time step size:   1.000000E-03      SECONDS
+Minimum time step size:   1.000000E-03      SECONDS
+Maximum time step size:   1.000000E-03      SECONDS
+Time step size adjustment factor:    1.10000
+Time step size cutting factor:    2.00000
+end stress period
+ 
+generate output control file                                                                                                                                                                            
+0.001                                                                                                                                                                                                   
+end generate output control file
+ 
+   #     Output time
+--------------------
+   1     1.0000000474974513E-03      SECONDS
+ 
+sms database                                                                                                                                                                                            
+SMS file C:\MUT\MUT_Examples-main\_MUT_USERBIN\SMS.csv
+ 
+sms parameter set number                                                                                                                                                                                
+Using SMS parameter set    1, Default
+OUTER ITERATION CONVERGENCE CRITERION  (HCLOSE)          1.000000E-03      METERS
+INNER ITERATION CONVERGENCE CRITERION  (HICLOSE)         1.000000E-05      METERS
+MAXIMUM NUMBER OF OUTER ITERATIONS     (MXITER)                   250
+MAXIMUM NUMBER OF INNER ITERATIONS     (ITER1)                    600
+SOLVER PRINTOUT INDEX                  (IPRSMS)                     1
+NONLINEAR ITERATION METHOD             (NONLINMETH)                 1
+LINEAR SOLUTION METHOD                 (LINMETH)                    1
+D-B-D WEIGHT REDUCTION FACTOR          (THETA)           0.700000
+D-B-D WEIGHT INCREASE INCREMENT        (KAPPA)           0.100000
+D-B-D PREVIOUS HISTORY FACTOR          (GAMMA)           0.100000
+MOMENTUM TERM                          (AMOMENTUM)        0.00000
+MAXIMUM NUMBER OF BACKTRACKS           (NUMTRACK)                 200
+BACKTRACKING TOLERANCE FACTOR          (BTOL)             1.00000
+BACKTRACKING REDUCTION FACTOR          (BREDUC)          0.200000
+BACKTRACKING RESIDUAL LIMIT            (RES_LIM)          1.00000
+TRUNCATED NEWTON FLAG                  (ITRUNCNEWTON)               0
+Options                                                SOLVEACTIVE      DAMPBOT
+ACCELERATION METHOD                    (IACL)                       1
+EQUATION ORDERING FLAG                 (NORDER)                     0
+LEVEL OF FILL                          (LEVEL)                      7
+MAXIMUM NUMBER OF ORTHOGONALIZATIONS   (NORTH)                     14
+INDEX FOR USING REDUCED SYSTEM         (IREDSYS)                    0
+RESIDUAL REDUCTION CONVERGE CRITERION  (RRCTOL)           0.00000
+INDEX FOR USING DROP TOLERANCE         (IDROPTOL)                   1
+DROP TOLERANCE VALUE                   (EPSRN)           1.000000E-03
+  
+---> New:Tecplot file: _buildo.TMPLT_CircleCentres.tecplot.dat
+  
+---> New:Tecplot file: _buildo.TMPLT_EdgePoints.tecplot.dat
+  
+---> New:Modflow project file: Modflow.OBPT
+ 
+GWF material assignment summary:
+    material     4, 2D Hillslope 100 m length:          8 cells
+ 
+SWF material assignment summary:
+    material     2, 2D Hillslope 100 m length:          1 zones
+---> New:Tecplot SZPLT file: _buildo.Modflow.GWF.tecplot.szplt
+  
+---> New:Tecplot file: _buildo.Modflow.GWF_CELLS.tecplot.dat
+  
+---> New:Modflow project file: Modflow.swf.gsf
+---> New:Tecplot SZPLT file: _buildo.Modflow.SWF.tecplot.szplt
+  
+---> New:Tecplot file: _buildo.Modflow.SWF_CELLS.tecplot.dat
+  
+---> New:Modflow project file: Modflow.vel
+VEL package listed in NAM (requires USG-Transport with VEL support).
+Writing model documentation under Docs/ (PNG export skipped)
+Model documentation written under Docs/
+ 
+Normal exit

@@ -55,6 +55,39 @@ contains
     end subroutine DomainReuseChecksum
 
     !----------------------------------------------------------------------
+    subroutine ChecksumGridBuilderPrefix(prefix, files_cs)
+        ! Add content checksums of the Grid Builder .grd/.xyc/.in3/.ean set.
+        implicit none
+        character(*), intent(in) :: prefix
+        integer(kind=8), intent(inout) :: files_cs
+        character(4) :: ext
+        character(MAX_STR) :: path
+        integer(kind=8) :: fsize, fmtime, fcs
+        logical :: file_ok
+        integer(i4) :: k
+
+        if (len_trim(prefix) == 0) return
+        do k = 1, 4
+            select case (k)
+            case (1)
+                ext = '.grd'
+            case (2)
+                ext = '.xyc'
+            case (3)
+                ext = '.in3'
+            case default
+                ext = '.ean'
+            end select
+            path = trim(prefix)//ext
+            call FileSizeAndMtime(trim(path), fsize, fmtime, file_ok)
+            if (file_ok) then
+                call FileContentChecksum(trim(path), fcs, file_ok)
+                if (file_ok) files_cs = files_cs + fsize + fcs
+            end if
+        end do
+    end subroutine ChecksumGridBuilderPrefix
+
+    !----------------------------------------------------------------------
     ! Peek generate-block lines (nested end-aware), fingerprint, then backspace.
     !----------------------------------------------------------------------
     subroutine PeekGenerateBlockFingerprint(FNumMUT, block_cs, files_cs, ok)
@@ -100,7 +133,9 @@ contains
             end if
 
             ! File path on the line after a file-bearing instruction
-            if (index(prev, 'elevation from list file') /= 0 .or. &
+            if (index(prev, 'swf mesh from gb') /= 0) then
+                call ChecksumGridBuilderPrefix(trim(adjustl(line)), files_cs)
+            else if (index(prev, 'elevation from list file') /= 0 .or. &
                 index(prev, 'elevation from gb file') /= 0 .or. &
                 index(prev, 'cln from xyz list') /= 0 .or. &
                 index(prev, 'cln from structure file') /= 0) then

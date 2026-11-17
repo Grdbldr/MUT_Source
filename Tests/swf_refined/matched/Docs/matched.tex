@@ -1,0 +1,334 @@
+\documentclass[11pt,oneside]{report}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{xurl}
+\usepackage{float}
+\usepackage{newunicodechar}
+\newunicodechar{≈}{\ensuremath{\approx}}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{←}{\ensuremath{\leftarrow}}
+\newunicodechar{≤}{\ensuremath{\leq}}
+\newunicodechar{≥}{\ensuremath{\geq}}
+\newunicodechar{±}{\ensuremath{\pm}}
+\newunicodechar{×}{\ensuremath{\times}}
+\newunicodechar{°}{\ensuremath{^\circ}}
+\newunicodechar{−}{-}
+\newunicodechar{—}{---}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=magenta,
+  pdftitle={matched}
+}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  columns=fullflexible,
+  frame=single,
+  showstringspaces=false,
+  keepspaces=true,
+  literate={≈}{{$\approx$}}1 {→}{{$\rightarrow$}}1 {←}{{$\leftarrow$}}1
+    {≤}{{$\leq$}}1 {≥}{{$\geq$}}1 {±}{{$\pm$}}1 {×}{{$\times$}}1
+    {°}{{$^\circ$}}1 {—}{{---}}1 {–}{{--}}1 {−}{{-}}1
+}
+\graphicspath{{imagery/}{imagery_user/}}
+\title{matched}
+\author{MUT model documentation (automatic)}
+\date{\today}
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+\chapter{Identification}
+This dossier was generated from MUT build artifacts in the parent folder. It summarises the numerical model construction and, when present, USG simulation and post-processed results.
+
+\begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X}
+\toprule
+Item & Value \\
+\midrule
+Folder & matched \\
+Path & \path{C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/matched} \\
+MUT version & 2026.001 RELEASE \\
+Build date (from .eco) & 20261103 \\
+Documentation generated & 2026-11-03 07:49 \\
+Time units & not stated \\
+Length units & not stated \\
+Domains & GWF, SWF \\
+mut \_build & yes \\
+usgs\_1 listing & no \\
+mut \_post & no \\
+\bottomrule
+\end{tabularx}
+
+NAM header: MODFLOW-USG NAM file written by Modflow-User-Tools version 2026.001 RELEASE
+
+\section{NAM packages}
+\begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X}
+\toprule
+Type & File \\
+\midrule
+LIST & \path{Modflow.lst} \\
+BAS6 & \path{Modflow.bas} \\
+SMS & \path{Modflow.sms} \\
+OC & \path{Modflow.oc} \\
+LPF & \path{Modflow.lpf} \\
+DISU & \path{Modflow.dis} \\
+DATA(BINARY) & \path{Modflow.GWF.cbb} \\
+DATA(BINARY) & \path{Modflow.GWF.HDS} \\
+DATA(BINARY) & \path{Modflow.GWF.DDN} \\
+DATA(BINARY) & \path{Modflow.GWF.VEL} \\
+DATA(BINARY) & \path{Modflow.GWF.VELLin} \\
+SWF & \path{Modflow.swf} \\
+DATA(BINARY) & \path{Modflow.SWF.cbb} \\
+DATA(BINARY) & \path{Modflow.SWF.HDS} \\
+DATA(BINARY) & \path{Modflow.SWF.DDN} \\
+DATA(BINARY) & \path{Modflow.SWF.VEL} \\
+OBPT & \path{Modflow.OBPT} \\
+VEL & \path{Modflow.vel} \\
+\bottomrule
+\end{tabularx}
+\chapter{Problem description}
+No whole-line comments were found in \texttt{\_build.mut}. Add a short problem statement as comments at the top of that file, or place optional prose in \texttt{Docs/overview.tex}.
+\chapter{Raw data and conceptual construction}
+Files referenced by \texttt{\_build.mut} and its \texttt{include} files are listed below. GIS preparation (QGIS rasters and shapefiles) is not reproduced automatically; add figures under \texttt{Docs/imagery\_user/} if those steps should appear here.
+
+\section{Referenced files}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X c}
+\toprule
+As written & Resolved path & Present \\
+\midrule
+\path{SMS.csv} & \path{C:/_repo/GrdBldr/MUT_Source/Tests/swf_refined/matched/SMS.csv} & no \\
+\bottomrule
+\end{tabularx}
+\chapter{Mesh}
+Template mesh: \path{TMPLT.MeshBIN}
+
+\section{GWF layers}
+\begin{tabularx}{\textwidth}{l c >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+\toprule
+Name & Sublayers & Elevation & Offset \\
+\midrule
+Top layer & 1 & $0$\,m & --- \\
+\bottomrule
+\end{tabularx}
+
+\section{Build instructions}
+\begin{lstlisting}
+build modflow usg
+
+    nodal control volumes
+    2d mesh from gb
+    coarse
+
+    generate swf domain
+        top elevation
+            elevation constant
+            10.0
+        end top elevation
+    end generate swf domain
+
+    generate layered gwf domain
+        top elevation
+            elevation constant
+            10.0
+        end top elevation
+        new layer
+            layer name
+            Top layer
+            uniform sublayering
+            1
+            elevation constant
+            0.0
+        end new layer
+    end generate layered gwf domain
+
+    gwf materials database
+    GWF.csv
+    active domain
+    gwf
+        choose all cells
+        chosen cells use gwf material number
+        4
+        gwf initial head
+        9.0
+
+    swf materials database
+    SWF.csv
+    active domain
+    swf
+        choose all zones
+        chosen zones use swf material number
+        2
+        choose all cells
+        swf initial depth
+        0.1
+
+    stress period
+        type
+        TR
+        duration
+        0.001
+        deltat
+        0.001
+        tminat
+        0.001
+        tmaxat
+        0.001
+        tadjat
+        1.1
+        tcutat
+        2.0
+    end stress period
+
+    generate output control file
+      0.001
+    end generate output control file
+
+    sms database
+    SMS.csv
+    sms parameter set number
+    1
+
+end build modflow usg
+\end{lstlisting}
+\section{Visualization}
+Open the Tecplot layout \path{Docs/layouts/GWF.lay} in Tecplot~360 to inspect this section. If \texttt{tec360} is on the PATH, re-run \texttt{mut\_document.py} without \texttt{--skip-export} to embed PNG figures.
+
+\section{Zones}
+Each zone is shown on its own page as a shaded volume inside a translucent outline of the entire model.
+\clearpage
+Open the Tecplot layout \path{Docs/layouts/GWF_Zone_01.lay} in Tecplot~360 to inspect this section. If \texttt{tec360} is on the PATH, re-run \texttt{mut\_document.py} without \texttt{--skip-export} to embed PNG figures.
+
+\clearpage
+Open the Tecplot layout \path{Docs/layouts/SWF_Zone_01.lay} in Tecplot~360 to inspect this section. If \texttt{tec360} is on the PATH, re-run \texttt{mut\_document.py} without \texttt{--skip-export} to embed PNG figures.
+
+\chapter{Materials}
+\section{Databases}
+\begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X}
+\toprule
+Domain & File \\
+\midrule
+GWF & \path{GWF.csv} \\
+SWF & \path{SWF.csv} \\
+\bottomrule
+\end{tabularx}
+
+\section{Zone assignments}
+\subsection{GWF zone ? → material 4 (2D Hillslope 100 m length)}
+Cells assigned: 8
+
+\subsection{SWF zone ? → material 2 (2D Hillslope 100 m length)}
+\section{Visualization}
+Open the Tecplot layout \path{Docs/layouts/GWF_Variables.lay} in Tecplot~360 to inspect this section. If \texttt{tec360} is on the PATH, re-run \texttt{mut\_document.py} without \texttt{--skip-export} to embed PNG figures.
+
+\chapter{Initial conditions}
+\begin{itemize}
+  \item Assigning all chosen SWF cells a starting depth of    0.1000000000000000          METERS
+\end{itemize}
+
+\section{Visualization}
+Open the Tecplot layout \path{Docs/layouts/GWF_Variables.lay} in Tecplot~360 to inspect this section. If \texttt{tec360} is on the PATH, re-run \texttt{mut\_document.py} without \texttt{--skip-export} to embed PNG figures.
+
+\chapter{Stress periods, boundary conditions, and output control}
+\section{Stress periods}
+\begin{tabular}{llll}
+\toprule
+No. & Type & Duration & Max step \\
+\midrule
+1 & TR & 1.000000E-03      SECONDS & 1.000000E-03      SECONDS \\
+\bottomrule
+\end{tabular}
+
+\section{Output control times}
+\begin{itemize}
+  \item 0.001
+\end{itemize}
+
+\section{Solver}
+SMS parameter set: 1, Default
+
+\section{Visualization}
+Open the Tecplot layout \path{Docs/layouts/GWF_scatter.lay} in Tecplot~360 to inspect this section. If \texttt{tec360} is on the PATH, re-run \texttt{mut\_document.py} without \texttt{--skip-export} to embed PNG figures.
+
+\chapter{Simulation results}
+No \texttt{usgs\_1} listing file or \texttt{mut \_post} Tecplot output was found in this folder. Run \texttt{usgs\_1} then \texttt{mut \_post}; MUT will expand this chapter unless \texttt{no model documentation} is set at post.
+\chapter{Tecplot layouts}
+Generated layouts live under \texttt{Docs/layouts/} and are not written over existing \texttt{\_build.lay} or \texttt{\_post.lay} files. Each domain has Tecplot layouts (Tecplot~360 EX 2018 does not accept multi-page \texttt{\$!PAGECONTROL} commands): \texttt{GWF\_Mesh.lay} (also copied as \texttt{GWF.lay}), \texttt{GWF\_Variables.lay}, \texttt{GWF\_scatter.lay}, \texttt{GWF\_Results.lay}, and \texttt{GWF\_Observations\_\textit{site}.lay} (one file per observation point), \texttt{GWF\_Zone\_\textit{nn}.lay} (one file per zone: the zone as a shaded solid under a translucent boundary of the whole model, titled with the zone number and material name), and the same pattern for SWF and CLN. The mesh, variables, and results layouts load finite-element \texttt{.tecplot.szplt} files when present (ASCII \texttt{.tecplot.dat} if requested). Scatter, observation, and volume-budget files remain ASCII. The mesh layout colours zones with named legends, mesh lines, and lighting. The variables layout has one frame per non-$xyz$ build field. The scatter layout overlays every build-time point file on one page (domain \texttt{\_CELLS} at the back, boundary conditions and observation locations in transparent frames on top, linked 3-D view). CELLS uses 0.5-size spheres; other sets use size 1.0. Each layer has a scatter-symbol legend stacked at the upper left, with $X$ shifted so the spheres line up vertically. Observation-point frames label each sphere with its assigned name to the right of the symbol. The results layout has one frame per post-processed field, plus velocity. Each observations layout covers one site: stacked frames filling the page (head above saturation or depth) so axis text stays readable when exported. When post-process fields allow it, additional layouts are written: \texttt{GWF\_VolumeBudget.lay} (listing-file volumetric rates, own page), \texttt{GWF\_WaterTable.lay} (pressure-head iso-surface at zero), \texttt{SWF\_Infiltration.lay} (SWF-to-GWF flux in mm/year, Banded diverging legend), and \texttt{GWF\_SaturationSlices.lay} (X-plane saturation slices). Cartesian 3-D frames use $3\times$ vertical exaggeration, the Tecplot factory XYZ view ($\psi=60$, $\theta=240$), a contour legend in the upper left, and 8~point Helvetica bold axis titles and tick labels (Tecplot \texttt{SizeUnits = Point}, not percent of frame). Results and derived 3-D frames show the current solution time centred below the title, with the zone auxiliary time units (\texttt{\&(solutiontime) \&(AUXZONE[1]:TimeUnits)}). Contour legend numbers are integers when the values are readable whole numbers (roughly 1 to $10^{6}$); otherwise two significant figures (saturation uses two decimal places). XY time-series frames use the same 8~point axis text. Frames on the variables, scatter, and results layouts share a linked 3-D view.
+
+From the model folder:
+\begin{lstlisting}
+tec360 Docs/layouts/GWF_Mesh.lay
+\end{lstlisting}
+\section{GWF\_Mesh.lay}
+\begin{itemize}
+  \item GWF
+\end{itemize}
+
+\section{GWF.lay}
+\begin{itemize}
+  \item GWF
+\end{itemize}
+
+\section{GWF\_Variables.lay}
+\begin{itemize}
+  \item GWF Layer
+  \item GWF Zone
+  \item GWF Cell Top
+  \item GWF Cell Bottom
+  \item GWF Kh
+  \item GWF Kv
+  \item GWF Ss
+  \item GWF Sy
+  \item GWF Alpha
+  \item GWF Beta
+  \item GWF Sr
+  \item GWF Brooks
+  \item GWF Initial head
+\end{itemize}
+
+\section{GWF\_Zone\_01.lay}
+\begin{itemize}
+  \item GWF Zone 1
+\end{itemize}
+
+\section{GWF\_scatter.lay}
+\begin{itemize}
+  \item GWF CELLS
+\end{itemize}
+
+\section{SWF\_Mesh.lay}
+\begin{itemize}
+  \item SWF
+\end{itemize}
+
+\section{SWF.lay}
+\begin{itemize}
+  \item SWF
+\end{itemize}
+
+\section{SWF\_Variables.lay}
+\begin{itemize}
+  \item SWF Zone
+  \item SWF cell  top
+  \item SWF SWF-GWF connection length
+  \item SWF Initial Depth
+  \item SWF Cell area
+\end{itemize}
+
+\section{SWF\_Zone\_01.lay}
+\begin{itemize}
+  \item SWF Zone 1
+\end{itemize}
+
+\section{SWF\_scatter.lay}
+\begin{itemize}
+  \item SWF CELLS
+\end{itemize}
+
+\end{document}

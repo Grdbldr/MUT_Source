@@ -28,7 +28,8 @@ CACHE_DAYS = 7
 LATTICE_DEG = 0.25
 MAX_POINTS = 16
 # LTA "average" climate: one TR spin-up period (Abdul-style), not hard SS.
-# Build MUT uses a fixed KURT-style duration (~10^4 d) with denser OC times.
+# Build MUT uses a fixed 1e7 d duration and a 1e6 d maximum timestep so ATS
+# can take large steps once the solution is smooth. The first step stays 1e-7 d.
 # estimate_ss_spinup_days remains available for reference / tests only.
 # Model time unit is days (_build.mut "units of time").
 SECONDS_PER_DAY = 86400.0
@@ -44,15 +45,15 @@ DEFAULT_SPINUP_LENGTH_M = 10_000.0  # ~10 km half-domain scale
 DEFAULT_SPINUP_THICKNESS_M = 20.0
 # Minimum duration (Abdul-scale) so tiny meshes are not under-spun (estimate helper).
 MIN_SPINUP_DAYS = 3000.0
-# Fixed average-climate TR spin-up (KURT-style regional default).
-AVERAGE_SPINUP_DAYS = 10000.0
-# ATS: TMAXAT=60 d, TADJAT=1.1; tiny starting Δt / TMINAT so stiff first steps can cut.
+# Fixed average-climate TR spin-up. Duration 1e7 d; ATS may grow to 1e6 d.
+AVERAGE_SPINUP_DAYS = 1.0e7
+# ATS: TMAXAT=1e6 d, TADJAT=1.1; tiny starting Δt / TMINAT so stiff first steps can cut.
 AVERAGE_ATS_TADJAT = 1.1
-AVERAGE_ATS_TMAXAT_DAYS = 60.0
+AVERAGE_ATS_TMAXAT_DAYS = 1.0e6
 AVERAGE_ATS_DELTAT_DAYS = 1.0e-7
 AVERAGE_ATS_TMINAT_DAYS = 1.0e-7
 # Fixed OC save times for average climate (days); last matches AVERAGE_SPINUP_DAYS.
-AVERAGE_OC_TIMES = ("1e-4", "60", "300", "1000", "3000", "10000")
+AVERAGE_OC_TIMES = ("1e-4", "60", "300", "1000", "3000", "10000", "1e5", "1e6", "1e7")
 DAYMET_NA = GeoBBox(-178.0, 14.0, -52.0, 83.0)
 DAYMET_PIXEL = "https://daymet.ornl.gov/single-pixel/api/data"
 OPEN_METEO = "https://archive-api.open-meteo.com/v1/archive"
@@ -435,6 +436,7 @@ def load_daily_climate(project) -> list[dict]:
 EXDP_M = 2.0
 NEVTOP = 1
 SWF_RECH_OPT = 4
+GWF_RECH_OPT = 1  # top layer; used when a uniform rate is applied with no SWF domain
 NET_RECHARGE_ASC = "NetRecharge.asc"
 
 
@@ -501,7 +503,7 @@ def average_oc_times(duration_days: float | None = None) -> list[str]:
     """OC save times for average-climate TR spin-up (fixed denser schedule).
 
     ``duration_days`` is accepted for call-site compatibility but ignored; the
-    schedule always ends at ``AVERAGE_SPINUP_DAYS`` (10,000 d).
+    schedule always ends at ``AVERAGE_SPINUP_DAYS`` (1e7 d).
     """
     _ = duration_days
     return list(AVERAGE_OC_TIMES)
@@ -575,12 +577,16 @@ def write_climate_forcing_instructions(
     a_cln_m2: float | None = None,
     spinup_days: float | None = None,
     spinup_detail: dict | None = None,
+    uniform_rate: float | None = None,
+    rate_notes: list[str] | None = None,
 ) -> Path:
     """``ClimateForcing.instructions`` included from ``_build.mut``.
 
     ``average``: net P−PET to CLN (GSTR) then SWF RCH (area-reduced); no GWF EVT.
-    One TR stress period (``AVERAGE_SPINUP_DAYS`` = 10,000 d) with ATS caps
-    (``tmaxat`` = 60 d, ``tadjat`` = 1.1) and ``deltat``/``tminat`` = 1e-7/1e-7 d.
+    ``gauge`` / ``specified``: one positive ``uniform_rate`` (m/d) on every cell
+    (SWF recharge option 4, or GWF recharge option 1 when SWF is omitted). No CLN split.
+    Those constant-rate modes use one TR stress period (``AVERAGE_SPINUP_DAYS`` = 1e7 d)
+    with ATS caps (``tmaxat`` = 1e6 d, ``tadjat`` = 1.1) and ``deltat``/``tminat`` = 1e-7/1e-7 d.
     ``transient``: monthly P → SWF RCH and PET → GWF EVT.
 
     ``outlet_rel`` must be ``.nchos.Outlet`` (downstream level-1 ends on the boundary), never a
@@ -597,18 +603,19 @@ def write_climate_forcing_instructions(
         spinup_days = max(float(spinup_days), MIN_SPINUP_DAYS)
         spinup_detail = spinup_detail or {}
     lines = [
-        "! Climate forcing from MUT Model Builder (retrieved Daymet / Open-Meteo)",
+        "! Climate condition from MUT Model Builder",
         f"! Mode: {mode}",
     ]
+    spinup_comment = (
+        f"! Transient spin-up ({spinup_days:.6g} d TR): fixed duration; "
+        f"tmaxat={AVERAGE_ATS_TMAXAT_DAYS:g} d, tadjat={AVERAGE_ATS_TADJAT}; "
+        f"deltat={AVERAGE_ATS_DELTAT_DAYS:.6e} d, tminat={AVERAGE_ATS_TMINAT_DAYS:.6e} d"
+    )
     if mode == "average":
         lines.append(
             "! Average LTA: net P-PET -> CLN GSTR (if present) then SWF RCH (option 4); no GWF EVT"
         )
-        lines.append(
-            f"! Transient spin-up ({spinup_days:.6g} d TR): fixed KURT-style duration; "
-            f"tmaxat={AVERAGE_ATS_TMAXAT_DAYS:g} d, tadjat={AVERAGE_ATS_TADJAT}; "
-            f"deltat={AVERAGE_ATS_DELTAT_DAYS:.6e} d, tminat={AVERAGE_ATS_TMINAT_DAYS:.6e} d"
-        )
+        lines.append(spinup_comment)
         if spinup_detail:
             lines.append(
                 f"! SS estimate (reference only): L={spinup_detail.get('length_m', float('nan')):.6g} m "
@@ -619,10 +626,23 @@ def write_climate_forcing_instructions(
                 f"Sy={spinup_detail.get('sy', BORDEN_SY):.6g}, "
                 f"tau={spinup_detail.get('tau_days', float('nan')):.6g} d"
             )
-    else:
+    elif mode in ("gauge", "specified"):
+        if uniform_rate is None or float(uniform_rate) <= 0.0:
+            raise ValueError(
+                f"Climate condition '{mode}' needs a positive uniform recharge rate (m/d)"
+            )
+        where = "SWF RCH (option 4)" if include_swf else "GWF RCH (option 1, top layer)"
+        kind = "Downstream gauge Q/area" if mode == "gauge" else "Specified recharge"
+        lines.append(f"! {kind}: uniform recharge -> {where} over the entire domain; no CLN split")
+        lines.append(spinup_comment)
+    elif mode == "transient":
         lines.append("! P -> SWF recharge (option 4); PET -> GWF EVT (NEVTOP=1, EXDP=2 m)")
+    else:
+        raise ValueError(f"Unknown climate mode '{mode}'")
     lines.append("! Rates in m/d; time unit days.")
     for note in observed_notes:
+        lines.append(f"! {note}")
+    for note in rate_notes or []:
         lines.append(f"! {note}")
     lines.append("")
 
@@ -700,7 +720,61 @@ def write_climate_forcing_instructions(
                     "    swf critical depth",
                     "",
                 ]
-    else:
+    elif mode in ("gauge", "specified"):
+        rate = float(uniform_rate)
+        dur_txt = f"{spinup_days:.1f}" if spinup_days < 1.0e12 else f"{spinup_days:.6e}"
+        deltat_txt = f"{AVERAGE_ATS_DELTAT_DAYS:.6e}"
+        tminat_txt = f"{AVERAGE_ATS_TMINAT_DAYS:.6e}"
+        tmaxat_txt = f"{AVERAGE_ATS_TMAXAT_DAYS:.1f}"
+        lines += [
+            "",
+            "stress period",
+            "    type",
+            "    TR",
+            "    duration",
+            f"    {dur_txt}",
+            "    deltat",
+            f"    {deltat_txt}",
+            "    tminat",
+            f"    {tminat_txt}",
+            "    tmaxat",
+            f"    {tmaxat_txt}",
+            "    tadjat",
+            f"    {AVERAGE_ATS_TADJAT:.1f}",
+            "end stress period",
+            "",
+        ]
+        if include_swf:
+            lines += [
+                "active domain",
+                "swf",
+                "    choose all cells",
+                "    swf recharge",
+                f"    {rate:.8f}",
+                f"    {SWF_RECH_OPT}",
+                "",
+            ]
+            if outlet_rel:
+                lines += [
+                    "    clear chosen cells",
+                    "    choose cells from gb nodes",
+                    f"    {outlet_rel}",
+                    "    swbc zone name",
+                    "    Outlet",
+                    "    swf critical depth",
+                    "",
+                ]
+        else:
+            lines += [
+                "active domain",
+                "gwf",
+                "    choose all cells",
+                "    gwf recharge",
+                f"    {rate:.8f}",
+                f"    {GWF_RECH_OPT}",
+                "",
+            ]
+    elif mode == "transient":
         for i, row in enumerate(monthly, start=1):
             p = float(row["P_m_per_d"])
             pet = float(row["PET_m_per_d"])
@@ -751,6 +825,8 @@ def write_climate_forcing_instructions(
                 f"    {EXDP_M}",
                 "",
             ]
+    else:
+        raise ValueError(f"Unknown climate mode '{mode}'")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 

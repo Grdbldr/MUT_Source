@@ -1,0 +1,19 @@
+# MODFLOW-USG NAM file written by Modflow-User-Tools version 2026.001 RELEASE
+LIST  104 Modflow.lst
+BAS6  105 Modflow.bas
+SMS   106 Modflow.sms
+OC    107 Modflow.oc
+LPF   108 Modflow.lpf
+DISU  110 Modflow.dis
+DATA(BINARY)  111 Modflow.GWF.cbb
+DATA(BINARY)  112 Modflow.GWF.HDS
+DATA(BINARY)  113 Modflow.GWF.DDN
+DATA(BINARY)  114 Modflow.GWF.VEL
+DATA(BINARY)  115 Modflow.GWF.VELLin
+SWF  116 Modflow.swf
+DATA(BINARY)  117 Modflow.SWF.cbb
+DATA(BINARY)  118 Modflow.SWF.HDS
+DATA(BINARY)  119 Modflow.SWF.DDN
+DATA(BINARY)  120 Modflow.SWF.VEL
+OBPT   121 Modflow.OBPT
+VEL   123 Modflow.vel

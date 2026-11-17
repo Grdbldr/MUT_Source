@@ -1,0 +1,8 @@
+# MODFLOW-USG SMS file written by Modflow-User-Tools version 2026.001 RELEASE
+# SMS parameter set from record    1, Default
+#1b.   HCLOSE         HICLOSE      MXITER     ITER1     IPRSMS   NONLINMETH LINMETH   Options...
+      1.000E-03      1.000E-05       250       600         1         1         1      SOLVEACTIVE      DAMPBOT                                                                                                                                                                                                                                        
+#2.  THETA    AKAPPA     GAMMA   AMOMENTUM  NUMTRACK   BTOL     BREDUC    RESLIM
+     0.700     0.100     0.100     0.000       200     1.000     0.200     1.000
+#3.    IACL     NORDER     LEVEL    NORTH     IREDSYS  RRCTOL    IDROPTOL    EPSRN
+         1         0         7        14         0     0.000         1      1.000E-03

@@ -176,10 +176,14 @@ def release_mesh_layers(qproject: QgsProject, project, spec) -> None:
     from .mesh import mesh_outputs, streams_preview_path
 
     _remove_group(qproject, f"{project.name} mesh: {spec.name}")
+    _remove_group(qproject, f"{project.name} SWF mesh: {spec.name}")
     preview_title = f"{spec.name} streams (preview)"
     for old in qproject.mapLayersByName(preview_title):
         qproject.removeMapLayer(old.id())
-    release_paths(qproject, (mesh_outputs(project, spec)["gpkg"], streams_preview_path(project, spec)))
+    from .swf_refine import swf_mesh_prefix
+
+    swf_gpkg = swf_mesh_prefix(project, spec).parent / f"{spec.slug}_swf.gpkg"
+    release_paths(qproject, (mesh_outputs(project, spec)["gpkg"], streams_preview_path(project, spec), swf_gpkg))
     _flush_layer_handles()
 
 
@@ -335,7 +339,8 @@ NODE_RULES = (
     ("Free node (may move when smoothed)", '"fixed" = 0', "30,60,200", "1.0"),
 )
 STREAM_NODE_RULES = (
-    ("Fixed node on a stream", '"stream_level" > 0', "0,170,220", "1.8"),
+    ("Stream node on boundary (fixed)", '"stream_level" > 0 AND "fixed" = 1', "0,170,220", "1.8"),
+    ("Stream node (may move when smoothed)", '"stream_level" > 0 AND "fixed" = 0', "0,140,180", "1.4"),
     ("Fixed node (boundary, user point)", '"fixed" = 1 AND "stream_level" = 0', "220,30,30", "1.6"),
     ("Free node (may move when smoothed)", '"fixed" = 0', "30,60,200", "1.0"),
 )
@@ -390,7 +395,55 @@ def populate_mesh(qproject: QgsProject, project, spec) -> list:
         qproject.addMapLayer(elements, False)
         group.addLayer(elements)
         added.append(elements)
+    from .swf_refine import swf_mesh_prefix
+
+    swf_gpkg = swf_mesh_prefix(project, spec).parent / f"{spec.slug}_swf.gpkg"
+    if swf_gpkg.is_file():
+        swf_group = root.insertGroup(0, f"{project.name} SWF mesh: {spec.name}")
+        swf_elements = _outline(
+            Path(f"{swf_gpkg}|layername=elements"), f"{spec.name} SWF triangles", "0,110,130", "0.15"
+        )
+        if swf_elements.isValid():
+            qproject.addMapLayer(swf_elements, False)
+            swf_group.addLayer(swf_elements)
+            added.append(swf_elements)
     return added
+
+
+def dams_group_title(project) -> str:
+    return f"{project.name} dams and control structures"
+
+
+def release_dam_layers(qproject: QgsProject, project) -> None:
+    """Unload the control-structure layer so the GeoJSON can be rewritten."""
+    from .dams import inventory_geojson
+
+    _remove_group(qproject, dams_group_title(project))
+    release_paths(qproject, (inventory_geojson(project),))
+    _flush_layer_handles()
+
+
+def populate_dams(qproject: QgsProject, project) -> list:
+    """Add control structures: blue where a control stage is known, orange for location only."""
+    from .dams import inventory_geojson
+
+    path = inventory_geojson(project)
+    release_dam_layers(qproject, project)
+    if not path.is_file():
+        return []
+    layer = QgsVectorLayer(str(path), dams_group_title(project), "ogr")
+    if not layer.isValid():
+        return []
+    rules = QgsRuleBasedRenderer.Rule(None)
+    known = QgsMarkerSymbol.createSimple({"name": "circle", "color": "20,70,140", "size": "3", "outline_style": "no"})
+    rules.appendChild(QgsRuleBasedRenderer.Rule(known, 0, 0, '"control_m" IS NOT NULL', "Control stage known"))
+    location = QgsMarkerSymbol.createSimple({"name": "circle", "color": "200,90,20", "size": "2.4", "outline_style": "no"})
+    rules.appendChild(QgsRuleBasedRenderer.Rule(location, 0, 0, '"control_m" IS NULL', "Location only"))
+    layer.setRenderer(QgsRuleBasedRenderer(rules))
+    group = qproject.layerTreeRoot().insertGroup(0, dams_group_title(project))
+    qproject.addMapLayer(layer, False)
+    group.addLayer(layer)
+    return [layer]
 
 
 def write_qgz(project, result=None) -> Path:
@@ -410,6 +463,7 @@ def write_qgz(project, result=None) -> Path:
     for spec in project.meshes:
         if spec.status == "built":
             populate_mesh(qproject, project, spec)
+    populate_dams(qproject, project)
     path = project.qgz_path
     if not qproject.write(str(path)):
         raise RuntimeError(f"Could not write {path}: {qproject.error()}")

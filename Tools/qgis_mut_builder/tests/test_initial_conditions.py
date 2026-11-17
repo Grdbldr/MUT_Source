@@ -39,6 +39,7 @@ from core.initial_conditions import (  # noqa: E402
     STREAM_CHANNEL_DEPTH_M,
     THIN_FILM_M,
     compute_hydro_ic,
+    swf_head_and_depth,
     drain_anchored_heads,
     expand_gwf_heads_ncv,
     nearest_drain_heads,
@@ -107,6 +108,15 @@ class NearestDrain(unittest.TestCase):
         drain_h = np.array([5.0, 15.0])
         h = nearest_drain_heads(xy, drain_xy, drain_h)
         np.testing.assert_allclose(h, [5.0, 5.0, 15.0])
+
+
+class SwfHeadLength(unittest.TestCase):
+    def test_one_head_per_ground_node(self):
+        z = np.arange(7, dtype=float)
+        head, depth = swf_head_and_depth(z)
+        self.assertEqual(len(head), 7)
+        self.assertEqual(len(depth), 7)
+        np.testing.assert_allclose(head, z + THIN_FILM_M)
 
 
 class SwfDepths(unittest.TestCase):
@@ -182,6 +192,8 @@ class BuildMutIcBlock(unittest.TestCase):
         self.assertIn('initial_heads == "hydro"', self.src)
         self.assertIn("compute_hydro_ic", self.src)
         self.assertIn("expand_gwf_heads_ncv", self.src)
+        self.assertIn("swf_xy is not None and z_swf is not None", self.src)
+        self.assertIn("swf_head_and_depth", self.src)
         ic = (ROOT / "core" / "initial_conditions.py").read_text(encoding="utf-8")
         self.assertIn('GWF_INITIAL_HEADS_CSV = "GWF_InitialHeads.csv"', ic)
         self.assertIn('SWF_INITIAL_HEADS_CSV = "SWF_InitialHeads.csv"', ic)
