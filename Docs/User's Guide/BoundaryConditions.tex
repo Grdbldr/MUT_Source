@@ -164,6 +164,8 @@ Recharge applies a flux per unit area to chosen cells.
         A recharge rate of \rnum{RechRate} is assigned to the chosen cells.
 
         The recharge option \inum{RechOpt} is used to define where the recharge is to be applied and in this case should be set to a value of 4, which applies the recharge to the \swf\ domain.
+
+        When solute transport is on, the next instruction may be {\sf recharge concentration} followed by one concentration for that stress period. \mut\ then writes \texttt{CONCENTRATION} on the RCH header and an \texttt{INCONC} record after the rate array.
     }
 
 Constant-rate \textsf{RCH} is written per stress period.
@@ -296,3 +298,76 @@ Some key features of this example are:
 
         In the example \texttt{6\_Abdul\_Prism\_Cell\_nc}, the node-centred control volume approach is used and the instruction {\sf choose cells from gb nodes} is used instead, because in this case there is a 1-to-1 correspondence between template mesh {\em nodes} and \swf\ cells.
 \end{itemize}
+
+\subsection{Solute transport}
+\label{section:solute_transport}
+\index{Transport}
+{\sf do transport} turns on block-centred transport for the model that is about to be written.
+The solute block, read while a domain is active and cells are chosen, is:
+
+\begin{verbatim}
+    do transport
+    solute
+    Rain
+    free-solution diffusion coefficient
+    2.0e-9
+    transport time weighting
+    1.0
+    active domain
+    gwf
+        choose all cells
+        longitudinal dispersivity
+        1.0
+        transverse dispersivity
+        0.1
+        vertical transverse dispersivity
+        0.1
+        initial concentration
+        0.0
+    active domain
+    swf
+        choose all cells
+        longitudinal dispersivity
+        1.0
+        transverse dispersivity
+        0.1
+        coupling dispersivity
+        1.0
+        initial concentration
+        0.0
+        set hydrograph cells
+        Outlet
+        ./gb/grid.nchos.Outlet
+\end{verbatim}
+
+\mut\ writes \texttt{Modflow.bct} (\texttt{TIMEWEIGHT}, \texttt{FACEANGLES FROMXY}, porosity, dispersivity, and initial concentration), name-file units \texttt{Modflow.GWF.CON} and \texttt{Modflow.SWF.CON}, and \texttt{SAVE CONC} in the output-control file.
+{\sf set hydrograph cells} names an \swf\ cell set from a Grid Builder node-choice file.
+\mfus\ writes that set as Tecplot columns Time, Surface, Porous media, Total, and Concentration.
+Post-processing adds a Concentration variable to the domain Tecplot file.
+Water that leaves through a critical-depth boundary takes solute with it at the concentration in that \swf\ cell.
+
+A chain uses one {\sf solute} block per species. {\sf decay constant} and {\sf distribution coefficient} apply to the solute just named. {\sf parents} is a count, then that many lines of parent index and mass fraction. The parent index is the 1-based solute order and must be an earlier solute. More than one parent is a branch. {\sf CHAINDECAY} is written only when some solute has a parent.
+
+\begin{verbatim}
+    solute
+    Thorium
+    decay constant
+    9.0e-6
+    parents
+    1
+    1  1.0
+    distribution coefficient
+    18.86754716981132
+\end{verbatim}
+
+{\sf bulk density} is set on the chosen \gwf\ cells. It is required when any distribution coefficient is nonzero. A nonzero decay constant is first-order decay in water, and in both water and soil when sorption is on, using the same constant. {\sf transport closure} is the absolute concentration change. The default is \texttt{1e-6}. A value below \texttt{1e-20} is refused, because the simulator replaces it with \texttt{1e-6}.
+
+{\sf specified concentration} is one value per solute, on the chosen \gwf\ cells, for the current stress period. It writes \texttt{Modflow.pcb}. Prescribe every inlet value, including the zeros.
+
+{\sf transport tvd} is the number of flux-limiter passes. Zero, the default, is upstream advection and is what a single solute still writes. One pass removes most of the grid dispersion on a smooth front.
+
+The same initial concentration is written for every species. If \swf\ is present and the run has more than one species, sorption, decay, or a parent, the build stops. One species with no sorption and no decay still writes the \swf\ block above.
+
+With more than one solute, post-processing names the Tecplot variables from the \texttt{BCT} comments and writes \fpath{\_posto.GWF.ChainProfile.tecplot.dat}: distance and concentration for each solute, cells sorted by \(x\).
+
+When the listing contains a mass budget, post-processing writes \fpath{_posto.modflow.MassBudget.tecplot.dat}: one Tecplot zone per solute, with the mass rates from that solute's \texttt{MASS BUDGET} table.

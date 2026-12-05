@@ -1,11 +1,25 @@
 # MUT — Current progress
 
-**Last updated:** 2026-11-17
-**Version in code:** 2026.004 (`GeneralRoutines.f90`)
-**Version in User's Guide:** 2026.004 (title page and Modifications.tex)
-**Active plan:** none (ground-surface mesh shared by SWF and GWF)
+**Last updated:** 2026-12-05
+**Version in code:** 2026.007 (`GeneralRoutines.f90`)
+**Version in User's Guide:** 2026.007 (title page and Modifications.tex)
+**Active plan:** transport mass-budget Tecplot file
 
 ## Done recently
+
+- User's Guide, release verification: `11_Theis` plots drawdown at `Pumping_from_cell` (the negative of the stored head) against the Examples-Base observation file. Solid and dashed lines coincide. `12_PorousMediaChainDecayTransport` has no baseline folder; the appendix figure is the current uranium, thorium, and radium profile, and the text says the example is new. No MUTVersion bump.
+
+- User's Guide, Demonstration Models: Abdul transport (`abdul_transport`) uses the HydroGeoSphere initial depth \(10^{-8}\) m and rainfall \(5.555\times10^{-6}\) m/s. Critical depth and the Outlet hydrograph are the 10 outer-boundary cells on the 11 HydroGeoSphere outlet nodes. Figure `AbdulTransportOutlet.png` is that comparison. A mesh-centred `set hydrograph cells` file with one logical per element selects those cells directly. No MUTVersion bump.
+
+- Critical-depth outflow removes solute at the SWF cell concentration (`GWT2SWBC1FM` / `GWT2SWBC1BD`) whenever SWBC and transport are both on. No new MUT instruction. Pumping wells and the other liquid outflow boundaries already do this; evapotranspiration is unchanged.
+
+- MUT **2026.007**: `_post` writes `_posto.modflow.MassBudget.tecplot.dat` from each solute `MASS BUDGET` table in `Modflow.lst` (mass rates, one Tecplot zone per solute). No file when the listing has no transport mass budget. Dossier layout `GWF_MassBudget.lay` is one XY frame per solute. Docs: `ModelExecution.tex`, `BoundaryConditions.tex`.
+
+- User's Guide, Demonstration Models: porous-medium chain decay (`12_PorousMediaChainDecayTransport`, listed in `VerificationFolder.List`) is the section after Abdul transport. Figure `PMChainDecay.png` compares the CMM profiles with usgs_1 and HydroGeoSphere at 10000 years. No MUTVersion bump.
+
+- MUT **2026.006**: chain transport. Repeated `solute` with `decay constant`, `distribution coefficient`, and `parents` (branching mass fractions). `bulk density`, `transport closure`, `transport tvd` (default 0, upstream), and `specified concentration` (`Modflow.pcb`). `CHAINDECAY` only when a solute has a parent. `IFOD=3` when sorption and decay are both on. SWF with more than one species, sorption, or decay is an error. Post reads one binary record per species and, for a chain, writes `_posto.GWF.ChainProfile.tecplot.dat`. A `GWF.csv` in the working folder is preferred over `USERBIN`. Verification case `12_PorousMediaChainDecayTransport` (U–Th–Ra, 10000 years, 5-year steps, one TVD pass) compares usgs_1 and HydroGeoSphere with the CMM profiles.
+
+- MUT **2026.005**: solute transport instructions write `Modflow.bct`, RCH `CONCENTRATION`, `Modflow.GWF.CON` / `Modflow.SWF.CON`, and SWF hydrograph cell sets. `_post` adds a Concentration variable. `usgs_1` stores and disperses solute on SWF nodes (`FACEANGLES FROMXY`, `Modflow.SWF.CON`, observation concentration, Outlet/Upstream hydrographs).
 
 - QGIS **MUT Cartesian Model** 0.1.1: Show grid draws the rectangles for the page on screen. On X grades or Y grades that is the graded mesh, so a grade row is visible even while Write this grid is still uniform rectangles. The log names the preview when it differs from the grid that will be written. No MUTVersion bump. Reinstall with `Tools\qgis_mut_cartesian\install_plugin.ps1` and restart QGIS.
 

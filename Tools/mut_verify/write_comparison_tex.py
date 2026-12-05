@@ -71,14 +71,32 @@ def _status_phrase(status: str) -> str:
         "differ": "Responses differ",
         "missing": "Budget files missing",
         "missing_current": "Current budget missing",
-        "missing_base": "Baseline budget missing",
+        "missing_base": "New example",
         "incomparable": "Could not compare",
         "not_run": "Not compared",
     }.get(status, status)
 
 
-def _append_row_text(parts: list[str], row: dict[str, object]) -> None:
+def _is_new_example(row: dict[str, object] | None) -> bool:
+    return row is not None and str(row.get("status")) == "missing_base"
+
+
+def _append_row_text(
+    parts: list[str], row: dict[str, object], plotted: bool = True
+) -> None:
     """Status line, plus a cause only when this model actually changed."""
+    if _is_new_example(row):
+        sentence = (
+            "This verification example is new. "
+            "There is no previous-version baseline"
+        )
+        if plotted:
+            sentence += ", so the figure shows the current run only."
+        else:
+            sentence += "."
+        parts.append(sentence)
+        parts.append("")
+        return
     parts.append(
         tex_escape(
             _status_phrase(str(row["status"])) + ". " + str(row.get("note", ""))
@@ -157,24 +175,29 @@ def write_comparison_tex(
 
     def append_frame(number: int, name: str, folder: str | None) -> None:
         row = budget_by_folder.get(folder.lower()) if folder else None
-        parts.append(r"\section{" + tex_escape(name) + "}")
-        if row:
-            _append_row_text(parts, row)
         png_src = png_by_number.get(number)
         stem = slug(name)
         if png_src is None:
             existing = imagery_dir / f"{stem}.png"
             if existing.is_file():
                 png_src = existing
-        if png_src and png_src.is_file():
+        plotted = bool(png_src and png_src.is_file())
+        parts.append(r"\section{" + tex_escape(name) + "}")
+        if row:
+            _append_row_text(parts, row, plotted=plotted)
+        if plotted and png_src is not None:
             dest = imagery_dir / f"{stem}.png"
             if png_src.resolve() != dest.resolve():
                 shutil.copy2(png_src, dest)
             rel = f"verification/{stem}"
+            if _is_new_example(row):
+                caption = tex_escape(name) + ": current release."
+            else:
+                caption = tex_escape(name) + ": current release versus baseline."
             parts.append(r"\begin{figure}[htbp]")
             parts.append(r"  \centering")
             parts.append(rf"  \includegraphics[width=0.95\textwidth]{{{rel}}}")
-            parts.append(rf"  \caption{{{tex_escape(name)}: current release versus baseline.}}")
+            parts.append(rf"  \caption{{{caption}}}")
             parts.append(rf"  \label{{fig:verify-{stem}}}")
             parts.append(r"\end{figure}")
             parts.append(r"\clearpage")
@@ -204,7 +227,7 @@ def write_comparison_tex(
         row = budget_by_folder.get(folder.lower())
         parts.append(r"\section{" + tex_escape(folder) + "}")
         if row:
-            _append_row_text(parts, row)
+            _append_row_text(parts, row, plotted=False)
         parts.append(
             r"\texttt{BatchComparisonPlots.lay} does not currently plot this model."
         )

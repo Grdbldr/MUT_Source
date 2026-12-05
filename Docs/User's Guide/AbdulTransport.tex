@@ -1,0 +1,20 @@
+\label{section:abdul_transport}
+The demonstration model \texttt{abdul\_transport} repeats example 1 of Section~\ref{section:3D_Example_Abdul} and transports the solute Rain. The flow mesh and materials follow that prism-cell case. The initial surface depth is $1 \times 10^{-8}$~m and rain falls at $5.555 \times 10^{-6}$~m/s for 3000~s, the same values as the \hgs\ \texttt{abdul\_transport} run. Rain then stops. Critical depth is assigned to the 10 outer-boundary cells whose edges join the 11 \hgs\ outlet nodes.
+
+The solute records are those in Section~\ref{section:solute_transport}. The free-solution diffusion coefficient is $2 \times 10^{-9}$~m$^{2}$/s and the transport time weighting is 1. Longitudinal dispersivity is 1~m on both domains. Transverse dispersivity is 0.1~m, and the \gwf\ vertical transverse dispersivity is 0.1~m. The \swf\ coupling dispersivity is 1~m. The initial concentration is 0. Rainfall enters at concentration 1 for the first 3000~s and at concentration 0 after that. {\sf set hydrograph cells} names the Outlet set as those 10 cells, and an Upstream set.
+
+Water that leaves through the critical-depth boundary takes solute with it at the concentration in that \swf\ cell.
+
+Figure~\ref{fig:AbdulTransportOutlet} compares that outlet concentration with the \hgs\ \texttt{abdul\_transport} run. The shaded band is the range of the 11 outlet nodes in the \hgs\ overland Tecplot file. The black line is the mean of those nodes. The blue line is the area-weighted Outlet hydrograph written by \texttt{usgs\_1}.
+
+During the rainfall the \hgs\ outlet is more concentrated. At 3000~s the node mean is 0.54, the nodes span 0.27 to 0.74, and \texttt{usgs\_1} is 0.30. After the rain stops the two means draw together. At 6000~s they are 0.26 and 0.28. Weighting the \hgs\ nodes by depth gives 0.58 at 3000~s and 0.36 at 6000~s. Both averages stay below the rainfall concentration of 1.
+
+\hgs\ also assigns critical depth along the rest of the outer boundary.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.87\textwidth]{AbdulTransportOutlet}
+    \caption{Outlet concentration for \texttt{abdul\_transport}. The band is the range of the 11 \hgs\ outlet nodes and the black line is their mean. The blue line is the area-weighted Outlet hydrograph from \texttt{usgs\_1}.}
+    \label{fig:AbdulTransportOutlet}
+\end{figure}
+\clearpage

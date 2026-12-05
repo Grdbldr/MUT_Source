@@ -480,6 +480,8 @@ module MUSG_BoundaryConditions
             call Msg('Option 4 -- recharge to swf domain on top of each vertical column')
         endif
 
+        call PeekRechargeConcentration(FNumMUT, modflow)
+
         if(.not. allocated(domain%Recharge)) then 
             allocate(domain%Recharge(domain%nCells),stat=ialloc)
             call AllocChk(ialloc,'Cell recharge array')            
@@ -504,33 +506,75 @@ module MUSG_BoundaryConditions
             call Msg(FileCreateSTR//'Modflow project file: '//trim(Modflow.FNameRCH))
             write(Modflow.iNAM,'(a,i4,a)') 'RCH  ',Modflow.iRCH,' '//trim(Modflow.FNameRCH)
             write(Modflow.iRCH,'(a,a)') '# MODFLOW-USG RCH file written by Modflow-User-Tools version ',trim(MUTVersion)
-            write(Modflow.iRCH,*) domain%nRCHoption, domain%iCBB  
-            write(modflow.iRCH,*) 1   ! inrech, defaults to read one layer of recharge values
-            write(Modflow.iRCH,'(a)') 'INTERNAL  1  (FREE)  -1  Recharge()'
-            if(nRCHoption == 4) then
-                write(Modflow.iRCH,'(5('//FMT_R4//'))') (domain%recharge(i),i=1,domain%nCells)
+            if(modflow%HasRechargeConc) then
+                write(Modflow.iRCH,'(2i10,a)') domain%nRCHoption, domain%iCBB, ' CONCENTRATION'
+                write(modflow.iRCH,*) 1
             else
-                do i=1,domain%nCells
-                    if(Modflow%GWF%cell(i)%iLayer==1) then
-                        write(Modflow.iRCH,'('//FMT_R4//')') domain%recharge(i)
-                    endif
-                end do
-            endif
+                write(Modflow.iRCH,*) domain%nRCHoption, domain%iCBB
+            end if
+            call WriteRechargeStressRecord(modflow, domain, nRCHoption)
 
         else
-            write(modflow.iRCH,*) 1   ! inrech, defaults to read one layer of recharge values
-            write(Modflow.iRCH,'(a)') 'INTERNAL  1  (FREE)  -1  Recharge()'
-            if(nRCHoption == 4) then
-                write(Modflow.iRCH,'(5('//FMT_R4//'))') (domain%recharge(i),i=1,domain%nCells)
-            else
-                do i=1,domain%nCells
-                    if(Modflow%GWF%cell(i)%iLayer==1) then
-                        write(Modflow.iRCH,'('//FMT_R4//')') domain%recharge(i)
-                    endif
-                end do
-            endif
+            call WriteRechargeStressRecord(modflow, domain, nRCHoption)
         end if
     end subroutine AssignRCHtoDomain
+
+    subroutine PeekRechargeConcentration(FNumMUT, modflow)
+        ! The next instruction may be "recharge concentration" and one value.
+        ! That record belongs to the recharge stress period just read.
+        integer(i4), intent(in) :: FNumMUT
+        type(ModflowProject), intent(inout) :: modflow
+        character(MAX_INST) :: peek
+        integer(i4) :: ios
+        real(dp) :: rconc
+
+        rconc = 0.0d0
+        do
+            read(FNumMUT,'(a)',iostat=ios) peek
+            if(ios /= 0) return
+            if(len_trim(adjustl(peek)) == 0) cycle
+            if(index(peek, 'recharge concentration') /= 0) then
+                read(FNumMUT,*) rconc
+                modflow%HasRechargeConc = .true.
+                modflow%RechargeConcValue = rconc
+                write(TmpSTR,'(a,1pe12.4)') 'Recharge concentration ', rconc
+                call Msg(trim(TmpSTR))
+            else
+                backspace(FNumMUT)
+            end if
+            return
+        end do
+    end subroutine PeekRechargeConcentration
+
+    subroutine WriteRechargeStressRecord(modflow, domain, nRCHoption)
+        type(ModflowProject), intent(inout) :: modflow
+        type(ModflowDomain), intent(in) :: domain
+        integer(i4), intent(in) :: nRCHoption
+        integer(i4) :: i, nwrite
+
+        if(modflow%HasRechargeConc) then
+            write(modflow%iRCH,'(a)') '1 INCONC'
+        else
+            write(modflow%iRCH,*) 1
+        end if
+        write(Modflow.iRCH,'(a)') 'INTERNAL  1  (FREE)  -1  Recharge()'
+        nwrite = 0
+        if(nRCHoption == 4) then
+            write(Modflow.iRCH,'(5('//FMT_R4//'))') (domain%recharge(i),i=1,domain%nCells)
+            nwrite = domain%nCells
+        else
+            do i=1,domain%nCells
+                if(Modflow%GWF%cell(i)%iLayer==1) then
+                    write(Modflow.iRCH,'('//FMT_R4//')') domain%recharge(i)
+                    nwrite = nwrite + 1
+                endif
+            end do
+        endif
+        if(modflow%HasRechargeConc) then
+            write(Modflow.iRCH,'(a)') 'INTERNAL  1  (FREE)  -1  Concentration()'
+            write(Modflow.iRCH,'(5('//FMT_R4//'))') (modflow%RechargeConcValue, i=1, nwrite)
+        end if
+    end subroutine WriteRechargeStressRecord
 
     !----------------------------------------------------------------------
     subroutine AssignEVTtoDomain(FNumMUT,modflow,domain)

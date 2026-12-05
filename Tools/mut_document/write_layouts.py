@@ -1,4 +1,4 @@
-"""Write per-domain Tecplot layouts (Mesh, Variables, Scatter, Results, Observations, VolumeBudget)."""
+"""Write per-domain Tecplot layouts (Mesh, Variables, Scatter, Results, Observations, VolumeBudget, MassBudget)."""
 
 from __future__ import annotations
 
@@ -941,6 +941,7 @@ def _xy_maps(
     x_title: str = "Time",
     y_title: str | None = None,
     show_legend: bool = False,
+    zone: int = 1,
 ) -> str:
     colors = ["Red", "Green", "Blue", "Custom1", "Purple", "Black", "Yellow", "Cyan"]
     maps = ["$!DeleteLineMaps\n"]
@@ -953,7 +954,7 @@ def _xy_maps(
   Name = '&DV&'
   Assign
     {{
-    Zone = 1
+    Zone = {zone}
     XAxisVar = 1
     YAxisVar = {yvar}
     }}
@@ -1201,6 +1202,7 @@ class _LayoutBuilder:
         x_title: str = "Time",
         y_title: str | None = None,
         show_legend: bool = False,
+        zone: int = 1,
     ) -> None:
         path = _trimmed_ascii_for_layout(path, self.layouts_dir)
         x, y, w, h = slot
@@ -1217,7 +1219,7 @@ class _LayoutBuilder:
             if idx:
                 yvars.append((idx, needles[0]))
         self.chunks.append(
-            _xy_maps(frame_name, yvars or [(2, "Y")], x_title, y_title, show_legend)
+            _xy_maps(frame_name, yvars or [(2, "Y")], x_title, y_title, show_legend, zone)
         )
         self.frame_count_on_page += 1
 
@@ -1246,6 +1248,38 @@ def _zone_needles(domain: str) -> tuple[str, ...]:
     return (f"{domain} Zone", "Zone")
 
 
+_ZONE_TITLE = re.compile(r'zone\s+t\s*=\s*"([^"]*)"', re.IGNORECASE)
+
+
+def _zone_titles(path: Path) -> list[str]:
+    """Tecplot zone titles, in file order."""
+    titles: list[str] = []
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            match = _ZONE_TITLE.search(line)
+            if match:
+                title = match.group(1).strip()
+                titles.append(title or f"Species {len(titles) + 1}")
+    return titles
+
+
+def _stacked_slots(n: int) -> list[tuple[float, float, float, float]]:
+    """Full-width frames stacked down a landscape Letter page."""
+    if n <= 1:
+        return [_overlap_slot()]
+    left, bottom = 0.35, 0.28
+    page_w, page_h = 11.0, 8.5
+    gap = 0.08
+    width = page_w - left - 0.30
+    height = page_h - bottom - 0.32
+    fh = (height - gap * (n - 1)) / n
+    slots: list[tuple[float, float, float, float]] = []
+    for i in range(n):
+        y = bottom + (n - 1 - i) * (fh + gap)
+        slots.append((left, y, width, fh))
+    return slots
+
+
 def _budget_y_needles(variables: list[str]) -> list[tuple[str, ...]]:
     """Plot all budget rates except time and percent discrepancy (different scale)."""
     needles: list[tuple[str, ...]] = []
@@ -1268,6 +1302,7 @@ def _extra_post_files(inv: ArtifactInventory, domain: str) -> list[tuple[str, Pa
         f"{domain.upper()}.VELOCITY",
         f"{domain.upper()}_VELOCITY",
         "VOLUMEBUDGET",
+        "MASSBUDGET",
     }
     # CELLS / CHD / RCH / … live on {domain}_scatter.lay (build or post point files).
     scatter_suffixes = {s.upper() for s in _SCATTER_ORDER}
@@ -2026,6 +2061,7 @@ _DERIVED_LAYOUTS = (
     "SWF_Infiltration.lay",
     "GWF_SaturationSlices.lay",
     "GWF_VolumeBudget.lay",
+    "GWF_MassBudget.lay",
 )
 
 
@@ -2360,6 +2396,36 @@ def write_layouts(
                 builder,
                 ["Volume budget"],
             )
+
+    mass = inv.post_file("MassBudget")
+    if mass:
+        header = read_tecplot_header(mass)
+        variables = header.get("variables") or []
+        needles = _budget_y_needles(variables)
+        titles = _zone_titles(mass) or ["Mass budget"]
+        if needles:
+            time_u = (
+                (getattr(build, "time_units", "") if build else "")
+                or header.get("time_units")
+                or "SECONDS"
+            )
+            slots = _stacked_slots(len(titles)) if len(titles) <= 4 else _grid_slots(len(titles))
+            builder = _LayoutBuilder(inv.layouts_dir)
+            builder.start_file("GWF Mass Budget")
+            frames: list[str] = []
+            for i, title in enumerate(titles):
+                builder.add_xy(
+                    mass,
+                    title,
+                    slots[i],
+                    needles,
+                    x_title=_qty_title("Time", time_u),
+                    y_title="Mass rate",
+                    show_legend=True,
+                    zone=i + 1,
+                )
+                frames.append(title)
+            emit_builder("GWF_MassBudget", "GWF Mass Budget", builder, frames)
 
     gwf_post = inv.post_file("GWF")
     if gwf_post:

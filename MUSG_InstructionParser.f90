@@ -18,6 +18,7 @@ module MUSG_InstructionParser
     use MUSG_Database
     use MUSG_StressPeriods
     use MUSG_OutputControl
+    use MUSG_Transport, only: HandleTransportInstruction, TransportInstruction
     use NumericalMesh, only: mesh
     use MeshGen, only: ReadMeshBIN, ReadGridBuilderMesh, GenerateUniformRectangles, GenerateVariableRectangles, &
         GenerateRectanglesInteractive
@@ -46,6 +47,7 @@ module MUSG_InstructionParser
     public :: HandleUnitsInstruction
     public :: HandleStressPeriodAndOutputControlInstruction
     public :: HandleSimpleFlagInstruction
+    public :: HandleTransportInstruction, TransportInstruction
     
     contains
     

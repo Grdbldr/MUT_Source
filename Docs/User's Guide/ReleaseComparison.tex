@@ -4,7 +4,7 @@ This section reports the verification-model comparison for the current \mut\ rel
 Current volume-budget \texttt{MUTVersion}: \texttt{2026.004 RELEASE}.
 Baseline volume-budget \texttt{MUTVersion}: \texttt{2025.038 RELEASE}.
 
-exported 16/16 PNG file(s) via \fpath{C:\Program Files\Tecplot\Tecplot 360 EX 2018 R2\bin\tec360.EXE}.
+exported 18/18 PNG file(s) via \fpath{C:\Program Files\Tecplot\Tecplot 360 EX 2018 R2\bin\tec360.EXE}.
 
 Numeric status uses the ASCII volume-budget \texttt{IN - OUT} series, compared
 record-by-record when both files list the same \texttt{TOTAL TIME} values.
@@ -33,6 +33,7 @@ Model & Status & IN--OUT max $|$diff$|$ \\
 9\_Smith\_Woolhiser & No change & 0 \\
 10\_Forsyth & No change & 0 \\
 11\_Theis & No change & 0 \\
+12\_PorousMediaChainDecayTransport & New example & --- \\
 \hline
 \end{tabular}
 \end{center}
@@ -213,7 +214,24 @@ No change. IN-OUT series agree (max |diff| = 0)
 \end{figure}
 \clearpage
 
-\section{11\_Theis}
+\section{11\_Theis (Observation point)}
 No change. IN-OUT series agree (max |diff| = 0)
 
-\texttt{BatchComparisonPlots.lay} does not currently plot this model.
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{verification/11_Theis_Observation_point}
+  \caption{11\_Theis (Observation point): current release versus baseline.}
+  \label{fig:verify-11_Theis_Observation_point}
+\end{figure}
+\clearpage
+
+\section{12\_PorousMediaChainDecayTransport (Chain profile)}
+This verification example is new. There is no previous-version baseline, so the figure shows the current run only.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{verification/12_PorousMediaChainDecayTransport_Chain_profile}
+  \caption{12\_PorousMediaChainDecayTransport (Chain profile): current release.}
+  \label{fig:verify-12_PorousMediaChainDecayTransport_Chain_profile}
+\end{figure}
+\clearpage

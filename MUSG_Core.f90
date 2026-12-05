@@ -12,7 +12,8 @@ module MUSG_Core
     public :: cell, ModflowDomain, ModflowProject
     public :: NodalControlVolume
     public :: GSTRInstance
-    public :: MAX_GSTR_INSTANCES, MAX_GSTR_SNAPS
+    public :: t_Solute
+    public :: MAX_GSTR_INSTANCES, MAX_GSTR_SNAPS, MAX_SOLUTE, MAX_PARENT
     
     ! Domain type constants (private to avoid conflict with ModflowProject file unit fields iCLN, iSWF)
     ! These are used internally but not exported to avoid naming conflicts
@@ -22,6 +23,18 @@ module MUSG_Core
 
     integer(i4), parameter :: MAX_GSTR_INSTANCES = 20
     integer(i4), parameter :: MAX_GSTR_SNAPS = 200
+    integer(i4), parameter :: MAX_SOLUTE = 16
+    integer(i4), parameter :: MAX_PARENT = 8
+
+    ! One mobile solute. parent(i) is an earlier solute (1-based) and fraction(i) is the mass yield.
+    type t_Solute
+        character(32) :: name = ''
+        real(dp) :: decay = 0.0d0
+        real(dp) :: kd = 0.0d0
+        integer(i4) :: nParent = 0
+        integer(i4) :: parent(MAX_PARENT) = 0
+        real(dp) :: fraction(MAX_PARENT) = 0.0d0
+    end type t_Solute
 
     ! By default, 2D finite-elements in template mesh are used to define control volumes
     logical :: NodalControlVolume=.false.
@@ -242,6 +255,20 @@ module MUSG_Core
         integer(i4) :: nObsPnt=0
         character(MAX_LBL) :: ObsPntName(MAX_OBS)
         integer(i4) :: ObsPntCell(MAX_OBS)
+
+        ! Solute transport (per cell; unset cells stay 0)
+        real(dp), allocatable :: AlphaL(:)
+        real(dp), allocatable :: AlphaT(:)
+        real(dp), allocatable :: AlphaV(:)
+        real(dp), allocatable :: AlphaCpl(:)
+        real(dp), allocatable :: Conc0(:)
+        real(dp), allocatable :: BulkDensity(:)
+        ! Concentration(cell, species, time). One species keeps the historical Tecplot name.
+        real(sp), allocatable :: Concentration(:,:,:)
+        integer(i4) :: nSpecies = 0
+        character(32) :: SpeciesName(MAX_SOLUTE) = ''
+        character(128) :: FNameCON = ''
+        integer(i4) :: iCON = 0
             
     end type ModflowDomain
 
@@ -483,8 +510,35 @@ module MUSG_Core
         ! PCB file
         integer(i4) :: iPCB
 
-        ! BCT file
+        ! BCT file (block-centered transport)
+        character(128) :: FNameBCT = ''
         integer(i4) :: iBCT
+        logical :: DoTransport = .false.
+        character(32) :: SoluteName = ''
+        integer(i4) :: nSolute = 0
+        integer(i4) :: iSolute = 0
+        type(t_Solute) :: Solute(MAX_SOLUTE)
+        real(dp) :: FreeSolutionDm = 0.0d0
+        real(dp) :: TransportTimeWeight = 1.0d0
+        real(dp) :: TransportClosure = 1.0d-6
+        integer(i4) :: TransportTvd = 0
+        logical :: HasRechargeConc = .false.
+        real(dp) :: RechargeConcValue = 0.0d0
+        ! Prescribed concentration: one record per chosen cell and species
+        integer(i4) :: nPCB = 0
+        integer(i4), allocatable :: PCBPeriod(:)
+        integer(i4), allocatable :: PCBCell(:)
+        integer(i4), allocatable :: PCBSpecies(:)
+        real(dp), allocatable :: PCBValue(:)
+
+        ! SWF hydrograph cell sets (Grid Builder node-choice files)
+        integer(i4) :: nHydrograph = 0
+        character(40) :: HydroName(8)
+        character(256) :: HydroNchos(8)
+        integer(i4) :: HydroUnit(8)
+        character(128) :: HydroOut(8)
+        character(128) :: FNameHYDG = ''
+        integer(i4) :: iHYDG = 0
 
         ! FHB file (Flow and Head Boundary)
         integer(i4) :: iFHB

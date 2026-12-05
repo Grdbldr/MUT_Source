@@ -17,6 +17,8 @@ module MUSG !
     use MUSG_Selection
     use MUSG_ObservationPoints
     use MUSG_InstructionParser
+    use MUSG_Transport, only: WriteTransportFiles, LoadTransportSpecies, WriteChainProfile, &
+        WriteMassBudgetToTecplot, ConcentrationVariableName
     use CLNIntersection
     use MUSG_DomainCache
     use MUSG_Mesh, only: BuildModflowCLNDomain, BuildModflowGWFDomain, BuildModflowSWFDomain, TemplateBuild
@@ -490,6 +492,8 @@ module MUSG !
                     call MaterialAssignmentSummary(Modflow%SWF)
                     call MaterialAssignmentSummary(Modflow%CLN)
 
+                    call WriteTransportFiles(Modflow)
+
                     if(Modflow%GWF%nCells >0) then
                         call WriteGWFFiles(Modflow)
                         call GWFToTecplot(Modflow)
@@ -786,6 +790,9 @@ module MUSG !
             else if(index(instruction, GenOCFile_CMD) /= 0 .or. &
                     index(instruction, StressPeriod_CMD) /= 0) then
                 call HandleStressPeriodAndOutputControlInstruction(instruction, FNumMUT, Modflow)
+
+            else if(TransportInstruction(instruction)) then
+                call HandleTransportInstruction(instruction, FNumMUT, ActiveDomain, Modflow)
                 
             else
                 call HandleError(ERR_INVALID_INPUT, 'Unrecognized instruction: '//trim(instruction), 'BuildModflowUSG')
@@ -3373,7 +3380,7 @@ module MUSG !
                 'hyd ', 'SFR ', 'MDT ', 'GAGE', 'LVDA', 'SYF ', 'lmt6',&  ! 49
                 'MNW1', 'CHDZ', '    ', 'KDEP', 'SUB ', 'UZF ', 'gwm ',&  ! 56
                 'SWT ', 'PATH', 'PTH ', '    ', '    ', '    ', '    ',&  ! 63
-                'TVM ', 'SWF ', 'SWBC', 'OBPT', 'GSTR', 'VEL ', 'SWBZ', 30*'    '/
+                'TVM ', 'SWF ', 'SWBC', 'OBPT', 'GSTR', 'VEL ', 'SWBZ', 'HYDG', 29*'    '/
         integer(i4) :: maxunit, nc 
 
         INCLUDE 'openspec.inc'
@@ -3780,7 +3787,9 @@ module MUSG !
             CALL ReadSMS(Modflow)  ! based on modflow routine SMS7U1AR
         end if
 
+        call LoadTransportSpecies(Modflow)
         call WriteVolumeBudgetToTecplot(Modflow)
+        call WriteMassBudgetToTecplot(Modflow)
         
         call CreateStepPeriodTimeFile(Modflow)
 
@@ -3789,6 +3798,7 @@ module MUSG !
         call DiscoverBinaryOutputTimes(Modflow)
         
         call ReadBinary_HDS_File(Modflow,Modflow.GWF)
+        call ReadBinary_CON_File(Modflow,Modflow.GWF)
         call ReadBinary_DDN_File(Modflow,Modflow.GWF)
         call ReadBinary_CBB_File(Modflow, Modflow.GWF)
         if(Modflow%GWF%IsDefined) then
@@ -3853,6 +3863,7 @@ module MUSG !
         
         IF(Modflow.iSWF/=0) THEN
             call ReadBinary_HDS_File(Modflow,Modflow.SWF)
+            call ReadBinary_CON_File(Modflow,Modflow.SWF)
             call ReadBinary_DDN_File(Modflow,Modflow.SWF)
             call ReadBinary_CBB_File(Modflow, Modflow.SWF)
             if(Modflow%SWF%IsDefined) then
@@ -3917,6 +3928,12 @@ module MUSG !
         if(allocated(domain%head)) then
             VarSTR=trim(VarSTR)//'"'//trim(domain%name)//' Head",'
             nVar=nVar+1
+        end if
+        if(allocated(domain%Concentration)) then
+            do i=1,max(domain%nSpecies,1)
+                VarSTR=trim(VarSTR)//'"'//trim(ConcentrationVariableName(domain,i))//'",'
+                nVar=nVar+1
+            end do
         end if
         if(allocated(domain%Drawdown)) then
             if(domain%name == 'GWF') then
@@ -4037,6 +4054,12 @@ module MUSG !
             write(FNum,'(a)') '# head'
             write(FNum,'(5('//FMT_R8//'))') (domain%head(i,1),i=1,domain%nCells)
         end if
+        if(allocated(domain%Concentration)) then
+            do k=1,max(domain%nSpecies,1)
+                write(FNum,'(a)') '# '//trim(ConcentrationVariableName(domain,k))
+                write(FNum,'(5('//FMT_R8//'))') (domain%Concentration(i,k,1),i=1,domain%nCells)
+            end do
+        end if
         if(allocated(domain%Drawdown)) then
             write(FNum,'(a)') '# saturation'
             write(FNum,'(10('//FMT_R4//'))') (domain%Drawdown(i,1),i=1,domain%nCells)
@@ -4139,6 +4162,12 @@ module MUSG !
             if(allocated(domain%head)) then
                 write(FNum,'(a)') '# head'
                 write(FNum,'(5('//FMT_R8//'))') (domain%head(i,j),i=1,domain%nCells)
+            end if
+            if(allocated(domain%Concentration)) then
+                do k=1,max(domain%nSpecies,1)
+                    write(FNum,'(a)') '# '//trim(ConcentrationVariableName(domain,k))
+                    write(FNum,'(5('//FMT_R8//'))') (domain%Concentration(i,k,j),i=1,domain%nCells)
+                end do
             end if
             if(allocated(domain%Drawdown)) then
                 write(FNum,'(a)') '# saturation'
@@ -4274,6 +4303,11 @@ module MUSG !
                 call TecIO_ZoneAux(Modflow%STR_TimeUnit, Modflow%STR_LengthUnit, MUTVersion)
             end if
             if (allocated(domain%head)) call TecIO_WriteR4(domain%nCells, domain%head(:,itime))
+            if (allocated(domain%Concentration)) then
+                do i = 1, max(domain%nSpecies, 1)
+                    call TecIO_WriteR4(domain%nCells, domain%Concentration(:,i,itime))
+                end do
+            end if
             if (allocated(domain%Drawdown)) call TecIO_WriteR4(domain%nCells, domain%Drawdown(:,itime))
             if (allocated(domain%cbb_STORAGE)) call TecIO_WriteR4(domain%nCells, domain%cbb_STORAGE(:,itime))
             if (allocated(domain%cbb_CONSTANT_HEAD)) call TecIO_WriteR4(domain%nCells, domain%cbb_CONSTANT_HEAD(:,itime))
@@ -6382,6 +6416,12 @@ module MUSG !
         if(Modflow%GWF%iVELLin > 0) then
             write(Modflow.iOC,'(a,i5)') 'LINEAR VELOCITY SAVE UNIT ',Modflow%GWF%iVELLin
         end if
+        if(Modflow%DoTransport .and. Modflow%GWF%iCON > 0) then
+            write(Modflow.iOC,'(a,i5)') 'CONC SAVE UNIT ',Modflow%GWF%iCON
+            if(Modflow%SWF%iCON > 0) then
+                write(Modflow.iOC,'(a,i5)') 'SWF CONC SAVE UNIT ',Modflow%SWF%iCON
+            end if
+        end if
         do i=1,modflow.nPeriods
             write(Modflow.iOC,'(a,i5)') 'PERIOD ',i
             write(Modflow.iOC,'(a,'//FMT_R4//')') '    DELTAT ', modflow.StressPeriodDeltat
@@ -6396,6 +6436,7 @@ module MUSG !
             write(Modflow.iOC,'(a)') '        PRINT BUDGET'
             if(Modflow%GWF%iVEL > 0) write(Modflow.iOC,'(a)') '        SAVE DARCY VELOCITY'
             if(Modflow%GWF%iVELLin > 0) write(Modflow.iOC,'(a)') '        SAVE LINEAR VELOCITY'
+            if(Modflow%DoTransport) write(Modflow.iOC,'(a)') '        SAVE CONC'
         end do
 
         
@@ -7200,6 +7241,17 @@ module MUSG !
              Modflow%SWF%iVEL=IU
              file_open_flag(IU)=.true.
              Modflow%SWF%FNameVEL=FNAME(1:IFLEN)
+         else if(index(FNAME(1:IFLEN),'.bct') /= 0) then
+             Modflow%FNameBCT=FNAME(1:IFLEN)
+             file_open_flag(IU)=.true.
+         else if(index(FNAME(1:IFLEN),'gwf.con') /= 0) then
+             Modflow%GWF%iCON=IU
+             file_open_flag(IU)=.true.
+             Modflow%GWF%FNameCON=FNAME(1:IFLEN)
+         else if(index(FNAME(1:IFLEN),'swf.con') /= 0) then
+             Modflow%SWF%iCON=IU
+             file_open_flag(IU)=.true.
+             Modflow%SWF%FNameCON=FNAME(1:IFLEN)
          else if(index(FNAME(1:IFLEN),'.sms') /= 0) then
              modflow.FNameSMS=FNAME(1:IFLEN)
          else if(index(FNAME(1:IFLEN),'.oc') /= 0) then
@@ -7839,6 +7891,18 @@ module MUSG !
         
         ELSE IF(LINE(ISTART:ISTOP).EQ.'FASTFORWARDC') THEN
             GO TO 110
+
+        ELSE IF(LINE(ISTART:ISTOP).EQ.'SWF') THEN
+            CALL URWORD(LINE,LLOC,ISTART,ISTOP,1,N,R,IOUT,INOC)
+            IF(LINE(ISTART:ISTOP).NE.'CONC' .AND. &
+                LINE(ISTART:ISTOP).NE.'CONCENTRATION') GO TO 2000
+            CALL URWORD(LINE,LLOC,ISTART,ISTOP,1,N,R,IOUT,INOC)
+            IF(LINE(ISTART:ISTOP).NE.'SAVE') GO TO 2000
+            CALL URWORD(LINE,LLOC,ISTART,ISTOP,1,N,R,IOUT,INOC)
+            IF(LINE(ISTART:ISTOP).NE.'UNIT') GO TO 2000
+            CALL URWORD(LINE,LLOC,ISTART,ISTOP,2,N,R,IOUT,INOC)
+            WRITE(IOUT,123) N
+        123 FORMAT(1X,'SWF CONC WILL BE SAVED ON UNIT ',I4)
         !
         !2F-----ERROR IF UNRECOGNIZED WORD.
         ELSE
@@ -12956,6 +13020,59 @@ module MUSG !
         end if
 
     end subroutine ReadBinary_HDS_File
+
+    !----------------------------------------------------------------------
+    subroutine ReadBinary_CON_File(Modflow, domain)
+        ! ULASAVU concentration: one record per GWF layer, one record for SWF.
+        implicit none
+        type(ModflowProject) :: Modflow
+        type(ModflowDomain) :: domain
+        integer(i4) :: i, k, nndlay, nstrt, ilay
+        integer(i4) :: kstpread, kperread
+        real(dp) :: totimread, pertimread
+        character*16 :: text
+
+        integer(i4) :: nspec, ispec
+
+        if(domain%iCON <= 0 .or. Modflow%ntime < 1) return
+        call LoadTransportSpecies(Modflow)
+        nspec = max(Modflow%nSolute, 1)
+        domain%nSpecies = nspec
+        do ispec = 1, nspec
+            if(ispec <= Modflow%nSolute .and. len_trim(Modflow%Solute(ispec)%name) > 0) then
+                domain%SpeciesName(ispec) = Modflow%Solute(ispec)%name
+            else
+                write(domain%SpeciesName(ispec),'(a,i2.2)') 'Species', ispec
+            end if
+        end do
+        allocate(domain%Concentration(domain%nCells, nspec, Modflow%ntime))
+        domain%Concentration = 0.0
+        call Msg(' ')
+        write(TmpSTR,'(a)') 'Reading '//trim(domain%name)//' concentration from '//trim(domain%FNameCON)
+        call Msg(trim(TmpSTR))
+        if(domain%name == 'GWF') then
+            do i = 1, Modflow%ntime
+                do ispec = 1, nspec
+                    do k = 1, NLAY
+                        nndlay = NODLAY(k)
+                        nstrt = NODLAY(k-1)+1
+                        call ULASAVURD(domain%Concentration(:,ispec,i), text, kstpread, kperread, pertimread, &
+                            totimread, nstrt, nndlay, ilay, domain%iCON, NODES)
+                    end do
+                end do
+            end do
+            call WriteChainProfile(Modflow, domain)
+        else
+            do i = 1, Modflow%ntime
+                do ispec = 1, nspec
+                    nstrt = 1
+                    nndlay = domain%nCells
+                    call ULASAVURD(domain%Concentration(:,ispec,i), text, kstpread, kperread, pertimread, &
+                        totimread, nstrt, nndlay, ilay, domain%iCON, domain%nCells)
+                end do
+            end do
+        end if
+    end subroutine ReadBinary_CON_File
 
     !----------------------------------------------------------------------
     subroutine ReadBinary_VEL_File(Modflow, domain, isDarcy)

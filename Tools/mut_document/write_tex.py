@@ -646,6 +646,11 @@ def _chapter_results(
     budget_stem = "GWF_VolumeBudget" if (inv.layouts_dir / "GWF_VolumeBudget.lay").is_file() else gwf
     lines.append("\\section{Volume budget plot}\n")
     lines.append(_maybe_figure(inv, budget_stem, "Volumetric water budget", "fig:results-budget"))
+    if (inv.layouts_dir / "GWF_MassBudget.lay").is_file():
+        lines.append("\\section{Mass budget plot}\n")
+        lines.append(
+            _maybe_figure(inv, "GWF_MassBudget", "Solute mass budget", "fig:results-mass-budget")
+        )
 
     if usg.obs_final:
         lines.append("\\section{Observation points (initial and final values)}\n")

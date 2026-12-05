@@ -1,0 +1,57 @@
+\label{section:pm_chain_decay}
+This example \texttt{12\_PorousMediaChainDecayTransport} simulates radionuclide transport in a saturated porous medium. It is a verification model, listed in \texttt{VerificationFolder.List} (Appendix~\ref{appendix:release_verification}).
+
+Three aqueous species form a linear decay chain. Uranium decays to thorium, and thorium decays to radium. Each daughter has one parent and a mass fraction of 1. The {\sf parents} instruction still accepts more than one parent, with a mass fraction on each line, when the chain branches. This example gives each daughter a single parent.
+
+The domain is a column 500 m long with one saturated \gwf\ layer. The mesh is cell-centred, with centres at 2.5, 7.5, \ldots, 497.5 m.
+
+The following parameter values were used:
+
+\begin{center}
+    \begin{tabular}{lll}  \hline
+        Parameter                            & Value     & Unit           \\ \hline
+        Hydraulic conductivity               & 500       & m yr$^{-1}$    \\
+        Porosity                             & 0.1       &                \\
+        Bulk density                         & 2650      & kg m$^{-3}$    \\
+        Specific storage coefficient         & 0         & m$^{-1}$       \\
+        Longitudinal dispersivity            & 10        & m              \\
+        Transverse dispersivity              & 0.1       & m              \\
+        Vertical transverse dispersivity     & 0.1       & m              \\
+        Free-solution diffusion coefficient  & 0         &                \\
+    \hline
+    \end{tabular}
+\end{center}
+
+Flow is steady. Transport runs to 10000 years in equal steps of 5 years. The stress period type is {\sf TR}. A steady period plus output times collapses to one step, so the 5-year steps are written on a transient period.
+
+The inlet head is 100 m and the outlet head is 0 m. {\sf specified concentration} at the inlet is 1, 0 and 0 for uranium, thorium and radium.
+
+Sorption uses a distribution coefficient. Decay uses the same first-order constant in water and on the solid:
+
+\begin{center}
+    \begin{tabular}{lllll}  \hline
+        Solute   & Distribution coefficient & Decay constant (yr$^{-1}$) & Parent  & Mass fraction \\ \hline
+        Uranium  & 5.395849056603774        & $2.83 \times 10^{-6}$      &         &               \\
+        Thorium  & 18.86754716981132        & $9.0 \times 10^{-6}$       & Uranium & 1             \\
+        Radium   & 0.1883018867924528       & $4.33 \times 10^{-6}$      & Thorium & 1             \\
+    \hline
+    \end{tabular}
+\end{center}
+
+The transport closure is $1 \times 10^{-12}$. {\sf transport tvd} is 1, one flux-limiter pass. The transport time weighting is 1.
+
+Section~\ref{section:solute_transport} lists the solute records. This example uses one {\sf solute} block per species, with {\sf decay constant}, {\sf distribution coefficient} and {\sf parents}, {\sf bulk density} on the \gwf\ cells, {\sf specified concentration} at the inlet, and {\sf transport tvd}.
+
+\pagebreak
+Figure~\ref{fig:PMChainDecay} compares relative concentration $C/C_0$ at 10000 years versus distance from 0 to 500 m. The lines are the CMM analytical solution. \hgs\ results for the same problem are shown with them.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.87\textwidth]{PMChainDecay}
+    \caption{Relative concentration versus distance at 10000 years. CMM profiles are a solid line (uranium), a dashed line (thorium) and a dotted line (radium). Open symbols are \texttt{usgs\_1}; filled symbols are \hgs.}
+    \label{fig:PMChainDecay}
+\end{figure}
+
+\texttt{usgs\_1} follows the analytical uranium limb about as closely as \hgs. Thorium and radium lie close to the analytical profiles on this eight-decade plot.
+
+Post-processing writes \fpath{_posto.GWF.ChainProfile.tecplot.dat}. The \tecplot\ layout in the example folder is \texttt{ChainDecayComparison.lay}.

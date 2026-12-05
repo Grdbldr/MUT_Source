@@ -105,6 +105,7 @@ The instruction to post-process the \mfus\ model after execution is:
             \item  Reads head, drawdown and cell-by-cell flow binary output files for each output time and writes the results to the file {\tt \_posto.modflow.GWF.tecplot.szplt} (one TecIO SZL file; all output times as zones on strand 1). Load that single file in 360 EX 2018 R2 and use time animation. With {\sf write ascii tecplot output} (must appear before this instruction) the same data are written as {\tt \_posto.modflow.GWF.tecplot.dat}. Restart instructions {\sf gwf initial head from tecplot file} and {\sf swf initial head from tecplot file} still require ASCII.
             \item  Reads Darcy and average-linear velocity binaries written by the \mfus\ \texttt{VEL} package and writes {\tt \_posto.modflow.GWF.Velocity.tecplot.szplt} with sequential 1-D arrays \texttt{Darcy Vx/Vy/Vz} and \texttt{Average Linear Vx/Vy/Vz} for Tecplot vector mapping; analogous files are written for \cln\ and \swf\ when those domains exist. With {\sf write ascii tecplot output} the velocity file is {\tt \_posto.modflow.GWF.Velocity.tecplot.dat}. Velocity Tecplot requires a USG-Transport build that supports NAM file type \texttt{VEL}.
             \item scans the \mfus\ listing file, extracts volumetric budget data at each time step and writes the results to the file {\tt \_posto.modflow.VolumeBudget.tecplot.dat} (ASCII even when SZPLT is the default).
+            \item scans the \mfus\ listing file for each solute {\tt MASS BUDGET} table and writes the mass rates to {\tt \_posto.modflow.MassBudget.tecplot.dat} (one Tecplot zone per solute, ASCII even when SZPLT is the default). A listing with no transport mass budget does not produce this file.
          \end{itemize}
     }
 
@@ -343,7 +344,7 @@ The tool does not overwrite hand-made \fpath{_build.lay} or \fpath{_post.lay} fi
         (Tecplot~360 EX 2018 does not accept multi-page \verb|$!PAGECONTROL| commands).
         The mesh, variables, and results layouts load finite-element \texttt{.tecplot.szplt} files when present
         (ASCII \texttt{.tecplot.dat} if {\sf write ascii tecplot output} was used).
-        Scatter, observation, and volume-budget files remain ASCII.
+        Scatter, observation, volume-budget, and mass-budget files remain ASCII.
         The mesh layout uses zone colours, named legends, mesh lines, and lighting.
         The variables layout has one frame per non-$xyz$ build field.
         Each zone layout shows one zone as a shaded volume (in its mesh-layout colour) inside a translucent
@@ -358,6 +359,7 @@ The tool does not overwrite hand-made \fpath{_build.lay} or \fpath{_post.lay} fi
         \fpath{GWF.lay} / \fpath{SWF.lay} / \fpath{CLN.lay} are copies of the mesh layout.
         When the corresponding post-process fields exist, the tool also writes
         \fpath{GWF_VolumeBudget.lay} (listing-file volumetric rates on their own page, with a line-map legend),
+        \fpath{GWF_MassBudget.lay} (listing-file mass rates, one frame per solute, with a line-map legend),
         \fpath{GWF_WaterTable.lay} (pressure-head iso-surface at zero, flooded by head),
         \fpath{SWF_Infiltration.lay} (SWF-to-GWF flux in mm/hour with a diverging legend centred on zero), and
         \fpath{GWF_SaturationSlices.lay} (X-plane saturation slices).

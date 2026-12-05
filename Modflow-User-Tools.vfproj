@@ -79,6 +79,7 @@
 			<File RelativePath=".\MUSG_OutputControl.f90"/>
 			<File RelativePath=".\MUSG_Selection.f90"/>
 			<File RelativePath=".\MUSG_StressPeriods.f90"/>
+			<File RelativePath=".\MUSG_Transport.f90"/>
 			<File RelativePath=".\MUSG_SWFGWFConnection.f90"/>
 			<File RelativePath=".\MUSGModules.f90"/>
 			<File RelativePath=".\NumericalMesh.f90"/>

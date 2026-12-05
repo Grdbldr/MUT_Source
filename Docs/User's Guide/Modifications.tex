@@ -1,4 +1,24 @@
 \label{chapter:modifications}
+\label{changes:2026.007}
+Changes in version 2026.007:
+\begin{itemize}
+\item Post-processing writes \fpath{_posto.modflow.MassBudget.tecplot.dat} from each solute's \texttt{MASS BUDGET} table in the listing file. One Tecplot zone per solute holds the mass rates. A run with no transport mass budget does not get this file. See Model Execution.
+\end{itemize}
+
+\label{changes:2026.006}
+Changes in version 2026.006:
+\begin{itemize}
+\item A decay chain is written into \texttt{Modflow.bct}. Repeat {\sf solute}, then {\sf decay constant}, {\sf distribution coefficient}, and {\sf parents} for that solute. {\sf bulk density} is required when any distribution coefficient is nonzero. {\sf transport closure} sets the concentration closure. {\sf transport tvd} sets the number of flux-limiter passes (the default, zero, is upstream). {\sf specified concentration} writes \texttt{Modflow.pcb} for the chosen \gwf\ cells. One solute with no sorption and no decay is unchanged. See Boundary Conditions.
+\item Post-processing reads one concentration record per solute. With more than one solute the Tecplot names are the solute names, and \fpath{\_posto.GWF.ChainProfile.tecplot.dat} is distance and concentration along \(x\).
+\item A \texttt{GWF.csv} in the working folder is used ahead of the copy in \texttt{USERBIN}.
+\end{itemize}
+
+\label{changes:2026.005}
+Changes in version 2026.005:
+\begin{itemize}
+\item Solute transport instructions ({\sf do transport}, {\sf solute}, dispersivities, {\sf recharge concentration}, {\sf set hydrograph cells}) write \texttt{Modflow.bct}, recharge concentration, concentration save files, and SWF hydrograph cell sets. Post-processing adds a Concentration variable. See Boundary Conditions.
+\end{itemize}
+
 \label{changes:2026.004}
 Changes in version 2026.004:
 \begin{itemize}

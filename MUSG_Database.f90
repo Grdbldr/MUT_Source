@@ -51,8 +51,14 @@ module MUSG_Database
         implicit none
         character(*) :: FName
         
+        logical :: localFile
         call DefineUserbin(USERBIN)
-        call DB_ReadGWFMaterials(trim(USERBIN)//'\'//trim(FName))
+        inquire(file=trim(FName), exist=localFile)
+        if(localFile) then
+            call DB_ReadGWFMaterials(trim(FName))
+        else
+            call DB_ReadGWFMaterials(trim(USERBIN)//'\'//trim(FName))
+        end if
     end subroutine LoadGWFMaterialsDatabase
     
     !----------------------------------------------------------------------
