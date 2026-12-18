@@ -1,11 +1,101 @@
 # MUT — Current progress
 
-**Last updated:** 2026-12-05
-**Version in code:** 2026.007 (`GeneralRoutines.f90`)
-**Version in User's Guide:** 2026.007 (title page and Modifications.tex)
-**Active plan:** transport mass-budget Tecplot file
+**Last updated:** 2026-12-17
+**Version in code:** 2026.011 (`GeneralRoutines.f90`)
+**Version in User's Guide:** 2026.011 (title page and Modifications.tex)
+**Active plan:** seasonal drain elevations for transient climate
 
 ## Done recently
+
+- MUT **2026.011** and QGIS MUT Model Builder **0.8.109** (2026-12-17): Surface initial heads, when a CLN domain is included, set each CLN cell to the starting head of the nearest GWF cell (`cln initial head equals nearest gwf cell`). Hydro and restart are unchanged. Restart QGIS or disable and enable the plugin, then Write MUT project.
+
+- QGIS MUT Model Builder **0.8.108** (2026-12-17): Nodes generated on a lake shore are not fixed. Smoothing does not move them, and the shore re-embed does not slide or merge them onto nearby samples. Boundary, stream, and manual dam-crest nodes stay fixed. No MUTVersion bump. Restart QGIS or disable and enable the plugin, then rebuild the ground-surface mesh.
+
+- QGIS MUT Model Builder **0.8.107** (2026-12-17): Initial heads defaults to Surface (legacy: land surface + thin film). A new model uses that choice until another is picked. A `project.yaml` that already stores `hydro`, `surface`, or `restart` keeps that value. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- MUT **2026.010** and QGIS MUT Model Builder **0.8.106**: A transient monthly climate writes `drain return elevation` for each month when a dam has both a winter level and a summer level and both date windows. The season that covers more days of the month is used. A tie, or a month outside both windows, uses the winter level. Spin-up, gauge, and specified recharge still use the winter level only. Restart QGIS or disable and enable the plugin, then Write MUT project.
+
+- MUT **2026.009** fix: the drain-return zone file keeps its name-file unit. Releasing that unit let the VEL package take the same number, so USG stopped while opening the name file (`CANNOT OPEN Modflow.vel ON UNIT 128`). LaurelCreekTransientMonthly `Modflow.nam` now lists VEL on unit 129.
+
+- MUT **2026.009**: A `drain return name` is a volumetric-budget label. Spaces and hyphens become underscores, then the label is cut at 16 characters (`Laurel Creek Dam` becomes `Laurel_Creek_Dam`). When any drain return is named, the build writes that zone id on each `.drt` row and `Prefix.drtzone` (NAM type `DRTZ`). USG prints one IN/OUT line per label, and post-processing adds `IN_`/`OUT_` columns to `_posto.modflow.VolumeBudget.tecplot.dat` and a `SWF to <label>` (or GWF/CLN) cell-by-cell variable next to `to DRAINS`. A drain with no name stays in `DRAINS (DRT)`. A model with no names writes the same `.drt` file as before. Docs: `BoundaryConditions.tex`, `ModelExecution.tex`, `Modifications.tex`.
+
+- QGIS MUT Model Builder **0.8.105** (2026-12-15): A manual dam stores one winter level and one summer level, each with the month-day range it applies, and a drain conductance. The spin-up drain elevation is still the winter level. Conductance defaults to 1e6 m²/d instead of 1e3. An older summer-upper rule curve is read as the summer level. No MUTVersion bump. Restart QGIS or disable and enable the plugin, then Write MUT project.
+
+- QGIS MUT Model Builder **0.8.104** (2026-12-14): SWF drain return no longer takes water from the dam crest. The sink is the one mesh node inside the lake nearest the control structure whose ground elevation is below the winter operating level. That winter level is the drain elevation for the spin-up (manual winter operating level, otherwise the median of the December, January, and February monthly medians, otherwise the control stage). A manual dam such as Laurel Dam supplies the winter level for the matching inventory dam and is not written a second time. Crest nodes stay on the mesh. No MUTVersion bump. LaurelCreek was rewritten: Laurel Creek Dam uses 339.240 m and one lake node at 339.205 m. `mut _build` assigned that one cell (and one cell each for Silver Lake and Columbia Street Dam) and then stopped because `_buildo.Modflow.SWF.tecplot.szplt` is open in Tecplot 360, so `_buildo.Modflow.SWF_DRT.tecplot.dat` was not rewritten. Close that dataset and run `mut _build` again. Restart QGIS or disable and enable the plugin before the next Write MUT project.
+
+- MUT **2026.008**: `drain return name` stores a dam name for the next `swf drain return`. The build writes `_buildo.Modflow.SWF_DRT.tecplot.dat` with one numeric zone per dam. The zone title is the dam name. `Role` 1 is a drain cell and `Role` 2 is that dam's recipient. A comment `! Dam: name` is kept, so an existing flow-control instructions file still names the zones. Point values stay numeric so Tecplot 2018 can load the file. Docs: `BoundaryConditions.tex`, `ModelExecution.tex`.
+
+- QGIS MUT Model Builder **0.8.103** (2026-12-14): Top of dam is written only onto mesh nodes that lie on the crest polyline (3 m). Apply crest elevations had used 60% of the regional element size as the snap, so on a 500 m mesh every node within 300 m of Laurel Dam, including the lake, was set to the crest elevation. The Tecplot mesh from the earlier `mut _build` still showed the DEM. Write MUT project assigns the crest from the polyline again, so a rebuilt mesh still receives the top of dam. No MUTVersion bump. Restart QGIS or disable and enable the plugin, then Write MUT project and run `mut _build` again.
+
+- QGIS MUT Model Builder **0.8.102** (2026-12-14): Initial heads sizes to its fields. The choice and the source-run path sit on full-width rows, so the path is not squeezed beside the label and the step is not padded out with empty space. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.101** (2026-12-14): Ontario bathymetry `Error performing query operation` is retried, then the area is split into smaller queries. If the survey still cannot be downloaded, lake bottoms are estimated and the lakes step finishes. No MUTVersion bump. Restart QGIS or disable and enable the plugin, then download lakes again.
+
+- QGIS MUT Model Builder **0.8.100** (2026-12-14): Manual dam crest vertices are fixed nodes in the ground-surface triangulation, the same way stream nodes are. Every digitized vertex is kept, and a segment longer than the dam size is split. The crest is a constrained edge. Those nodes stay fixed during smoothing and are not marked as stream nodes. Unchecking Include on dams leaves them out. No MUTVersion bump. Restart QGIS or disable and enable the plugin, then rebuild the ground-surface mesh.
+
+- QGIS MUT Model Builder **0.8.99** (2026-12-14): Numerical model has Back and Next, the same control as Conceptual Model. They walk Outer boundary, Streams, Lake mesh targets, Dam mesh targets, Mesh, Focus area, Initial heads, Surface water, Connected linear network, Water wells, Drains, Recharge, Observation points, Model defaults, and Write MUT project, and wrap at the ends. A step that stays closed until project.yaml exists is skipped. Conceptual Back and Next are unchanged. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.98** (2026-12-14): Conceptual Model has Back and Next again. They move through Project, Reference map, Region of interest, Ground surface, Streams and stream gauges, Lakes, Dams and control structures, and Climate, and wrap at the ends. Numerical model stays a menu of headers with no Back or Next. Include flags are unchanged when the step changes. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.97** (2026-12-14): Lake, stream, and dam downloads try a regional OpenStreetMap extract before the public Overpass servers. overpass-api.de was answering 502 Bad Gateway, and the previous fallbacks returned error pages, so the Lakes download stopped. A busy server is retried; an HTML error page is not kept. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.96** (2026-12-14): Conceptual Model download is five steps: Ground surface (30 m or 1 m), Streams and stream gauges, Lakes, Dams and control structures, and Climate. Streams, lakes, dams, and climate start with Include unchecked. Unchecking Include leaves the files on disk and keeps that feature out of the mesh and Write MUT. Lake lowering is on Lakes. Manual dam crest digitizing and the four operating levels (top of dam, summer upper and lower rule curves, winter level) are on Dams and control structures. Apply crest elevations stays on Dam mesh targets. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.95** (2026-12-13): Conceptual Model and Numerical model are submenus of the dialogue headers. Choosing a header opens that step. Back and Next are gone. After the ground surface is on disk, choose Numerical model, Outer boundary. Mesh and later steps still wait for project.yaml. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.94** (2026-12-11): Minimum stream length defaults to 10% of the square root of the model-boundary area, rounded to 0.1 km, instead of 5 km. A saved length other than 5 km is kept. Headless `--stream-min-km` uses that length when omitted; an explicit 5 stays 5. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.93** (2026-12-11): The ground surface is written only by Conceptual Model Download, at 30 m with measured bathymetry where it exists. Smallest lake is on that step. Numerical model starts on the outer boundary. Next stays off until `ground_top.tif` is on disk, and Find streams, Find dams, and focus area use that file. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.92** (2026-12-10): Downstream-gauge recharge stays available when the nearest K-water gauge within 25 km has a positive mean, including a short October 2025 series. A nearer gauge whose mean is zero is skipped. Once a level-1 stream outlet exists, a project-location match from the regional download is not used. ECCC and USGS matching is unchanged. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.91** (2026-12-10): Korea gauges come from the K-water station file plus the hourly discharge file on data.go.kr. Daily values are the mean of the hourly discharge. The catalog page describes 1 Jan–31 Oct 2025; the CSV served on 2026-12-10 is the October 2025 revision (1 Oct 2025 01:00 through 1 Nov 2025 00:00). WAMIS is no longer called. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.90**: A WAMIS connection that does not answer is reported once and the gauge download continues. The client no longer waits two minutes on every Korean basin. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.89**: The Download list can fetch one piece: stream gauges, climate, streams, dams, or the ground surface with bedrock and lakes. Everything remains the full gather. A single piece does not replace `sources.json` or the report, and Next stays off until the ground surface is on disk. Headless `run --component` uses the same names. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.88**: Discharge gauges in South Korea come from WAMIS. The search requests the Han, Nakdong, Geum, Seomjin, Yeongsan, and Jeju basin lists that overlap the project, then keeps stations inside the area. Daily discharge is m³/s for the same climate window. ECCC and USGS are unchanged outside South Korea. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- User's Guide, Demonstration Models: the Abdul transport section now explains the dispersion-velocity difference between usgs_1 and HydroGeoSphere. No MUTVersion bump.
+
+- QGIS MUT Model Builder **0.8.87**: Back from Mesh to Dams leaves only the Dams step. The mesh build row, its log, and a second Back/Next were still on screen under Dams. The window now keeps the open step only, and a mesh window left behind is hidden. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.86**: The raw stream download leaves out unnamed pieces that never join a stream and are shorter than 200 m. Length is the connected group on the downloaded lines, before the clip to the region; a named creek stays. Find streams still uses its own minimum length. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.85**: Manual dam crest, spill, and return points digitized on the map are stored in the model CRS (`EPSG:{project.epsg}`), including when the canvas is OpenStreetMap (EPSG:3857). The rubber band stays in canvas coordinates and the canvas CRS is unchanged. A crest saved earlier in canvas coordinates has to be digitized again. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.84**: Numerical model Dams adds a separate Manual dam entry (Find dams stays discovery only). Digitize a crest polyline, assign Z from the best DEM (focus 1 m when the crest is in a built focus area) or a constant elevation after the mesh exists, and optionally digitize spill and return points for SWF drain return. Write MUT project reapplies `crest_z_overrides.json` onto `GroundElevation.list`. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.83**: Write MUT project finishes after `_build.mut` and `_post.mut` are saved. Moving the Source run row onto Initial heads was deleting the label the dialog still hides, so applying the saved model raised `RuntimeError: wrapped C/C++ object of type QLabel has been deleted`. That label stays with the row. A failed write is reported in the dialog log and a message box, and Write MUT project is enabled again. No MUTVersion bump. Restart QGIS or disable and enable the plugin, then open Numerical model again.
+
+- QGIS MUT Model Builder **0.8.82**: Recharge keeps "Downstream gauge (mean Q / domain area)" available when `1_data/flows/flows.json` has a positive mean discharge and a built mesh is on disk. A later page was saving an older project and dropping that mesh from `project.yaml`, so the row was disabled even though the gauge and `2_mesh/<name>/mesh.json` were present. No MUTVersion bump. Restart QGIS or disable and enable the plugin, then open Numerical model again.
+
+- QGIS MUT Model Builder **0.8.81**: The Streams page no longer says the ground surface is missing when `ground_top.tif` is already in the project, or the Ground surface layer is on the map. Find streams is enabled in that case, including after the conceptual download and before a mesh name has been typed. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.80**: A region with no stream gauges is a normal download. The empty gauge file no longer raises while adding the map layer, so the DEM, bedrock, lake bathymetry, climate, streams, and dams still download. Cancel stops the gauge list and the download and leaves the page ready to try again. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.79**: Delineate on Outer boundary draws the watershed upstream of the location as the green Model boundary layer (`1_data/boundary/model_boundary.geojson`, its own group). A failed delineation says why. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.78**: After the conceptual download finishes, Next opens Numerical model on Ground surface. Next stays off until that download has succeeded, including when the DEM and `sources.json` are already on disk. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.77**: Conceptual Model Download runs the fetch (DEM, bedrock, lake bathymetry, climate, streams, and dams) without a ground-surface prerequisite. Numerical model still starts with Ground surface, and that step still builds the surface from measured bathymetry where it exists. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.76**: Numerical model starts with Ground surface, the old groundwater-flow top elevation. Build ground surface uses measured bathymetry where it exists and estimates the lake bottom otherwise. Streams no longer points at a missing dialogue. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.75**: The Plugins menu item Raw data is now Conceptual Model. The outer boundary step has its own choice, Watershed draining to the location, which delineates the area upstream of the latitude and longitude. The downloaded layers stay in the Raw data group. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.74**: The Plugins menu is Raw data and Numerical model. Each window shows one short step, with Back and Next, and does not scroll. Raw data loads OpenStreetMap or US watershed outlines, takes a region of interest (river or watershed name, rectangle, digitized outline, or a polygon file), and downloads the ground surface, bedrock, lakes, climate, streams, gauges, and control structures into one Raw data group. Numerical model starts with the outer boundary, then separate steps for streams, lakes, and dams (each with its target element size), then mesh, and the later model pages one at a time. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.73**: OpenStreetMap can be added on Project Setup while drawing the rough rectangle. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.72**: The Chapter 3 disclaimer prefix was removed from the yellow notes; the rest of each note remains. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.71**: Project Setup can draw a rough rectangle (`1_data/area/rough_area.geojson`). That rectangle is the search area, not the model boundary. Until a boundary is applied, the regional grid follows it plus the existing margin. Gather online data writes `project.yaml` and downloads the DEM, bedrock, lakes, and climate, and lists every ECCC and USGS gauge inside the rectangle (`area_gauges.geojson`, `area_flows.json`). Above 40 stations it asks before the daily discharge downloads. The list stays when a later outlet refresh rewrites `flows.json`. No new boundary mode and no MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.70**: Mesh and every later section stay closed until `project.yaml` exists. Leaving Boundary writes that file when the project name and output folder are set, and the file includes the boundary already drawn. A missing name or folder leaves the current page in place and names the missing field. A menu jump that cannot write the file opens Project Setup. The mesh name and the model name are unchanged. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
+
+- QGIS MUT Model Builder **0.8.69**: Project Setup opens with two choices, New project and Open an existing project. A blank window leaves the cursor on New project. New project clears the form and then focuses the project name. Open an existing project loads a project.yaml. No MUTVersion bump. Restart QGIS or disable and enable the plugin.
 
 - User's Guide, release verification: `11_Theis` plots drawdown at `Pumping_from_cell` (the negative of the stored head) against the Examples-Base observation file. Solid and dashed lines coincide. `12_PorousMediaChainDecayTransport` has no baseline folder; the appendix figure is the current uranium, thorium, and radium profile, and the text says the example is new. No MUTVersion bump.
 

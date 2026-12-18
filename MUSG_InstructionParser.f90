@@ -253,6 +253,7 @@ module MUSG_InstructionParser
         character(MAX_INST) :: GWFInitialHeadFromTecplotFile_CMD = 'gwf initial head from tecplot file'
         character(MAX_INST) :: GWFInitialHeadEqualsSurfaceElevation_CMD = 'gwf initial head equals surface elevation'
         character(MAX_INST) :: CLNInitialHeadEqualsSurfaceElevation_CMD = 'cln initial head equals surface elevation'
+        character(MAX_INST) :: CLNInitialHeadEqualsNearestGWFCell_CMD = 'cln initial head equals nearest gwf cell'
         character(MAX_INST) :: InitialHeadFunctionOfZtoGWF_CMD = 'gwf initial head function of z'
         character(MAX_INST) :: InitialHeadFromDepthSatToGWF_CMD = 'gwf initial head from depth-saturation table'
         character(MAX_INST) :: SWFInitialHeadFromTecplotFile_CMD = 'swf initial head from tecplot file'
@@ -272,6 +273,9 @@ module MUSG_InstructionParser
             
         else if(index(instruction, GWFInitialHeadEqualsSurfaceElevation_CMD) /= 0) then
             call GWFInitialHeadEqualsSurfaceElevation(modflow.GWF)
+
+        else if(index(instruction, CLNInitialHeadEqualsNearestGWFCell_CMD) /= 0) then
+            call CLNInitialHeadEqualsNearestGWFCell(modflow)
 
         else if(index(instruction, CLNInitialHeadEqualsSurfaceElevation_CMD) /= 0) then
             call CLNInitialHeadEqualsSurfaceElevation(modflow)
@@ -634,6 +638,8 @@ module MUSG_InstructionParser
         character(MAX_INST) :: AssignCriticalDepthtoSWF_CMD = 'swf critical depth'
         character(MAX_INST) :: AssignCriticalDepthtoCellsSide1_CMD = 'swf critical depth with sidelength1'
         character(MAX_INST) :: AssignDRTtoSWF_CMD = 'swf drain return'
+        character(MAX_INST) :: AssignDRTName_CMD = 'drain return name'
+        character(MAX_INST) :: AssignDRTElev_CMD = 'drain return elevation'
         character(MAX_INST) :: AssignGSTRtoSWF_CMD = 'swf gstr'
         character(MAX_INST) :: AssignSWBCZoneName_CMD = 'swbc zone name'
         
@@ -688,6 +694,12 @@ module MUSG_InstructionParser
             
         else if(index(instruction, AssignWELtoSWF_CMD) /= 0) then
             call AssignWELtoDomain(FnumMUT,Modflow,Modflow.SWF)
+
+        else if(index(instruction, AssignDRTElev_CMD) /= 0) then
+            call SetDRTElevation(FNumMUT, Modflow)
+
+        else if(index(instruction, AssignDRTName_CMD) /= 0) then
+            call SetPendingDRTName(FNumMUT, Modflow)
 
         else if(index(instruction, AssignDRTtoSWF_CMD) /= 0) then
             call AssignDRTtoDomain(FnumMUT,Modflow,Modflow.SWF)

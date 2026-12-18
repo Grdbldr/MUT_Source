@@ -31,7 +31,12 @@ from ..core.qgis_project import (
     streams_layer,
 )
 from ..core.settings_persist import merge_mesh_streams
-from ..core.streams import SOURCE_LABELS
+from ..core.streams import (
+    SOURCE_LABELS,
+    min_length_tooltip,
+    project_boundary_area_km2,
+    resolve_min_length_km,
+)
 from .focus_dialog import FocusAreaDialog
 from .settings_ui import remember_name, select_combo_name
 from .task import ClnExportTask, StreamsTask
@@ -159,8 +164,8 @@ class StreamsDialog(QDialog):
             "tributaries; ..."
         )
         form.addRow("Levels", self.stream_levels)
-        self.stream_min_length = _spin(0, 1000, 5, 1, " km", 1)
-        self.stream_min_length.setToolTip("Streams shorter than this inside the boundary are left out")
+        self.stream_min_length = _spin(0, 1000, 5, 1, " km", 0.1)
+        self.stream_min_length.setToolTip(min_length_tooltip(None))
         form.addRow("Minimum stream length", self.stream_min_length)
         self.stream_spacing = _spin(0, 100000, 0, 0, " m", 50)
         self.stream_spacing.setSpecialValueText("same as the boundary spacing")
@@ -234,12 +239,17 @@ class StreamsDialog(QDialog):
             dem_threshold_km2=self.dem_threshold.value(),
         )
 
+    def _apply_min_length(self, stored: float | None) -> None:
+        area = project_boundary_area_km2(self.project) if self.project is not None else None
+        self.stream_min_length.setToolTip(min_length_tooltip(area))
+        self.stream_min_length.setValue(resolve_min_length_km(stored, area))
+
     def set_stream_options(self, opts: StreamOptions | None) -> None:
+        self._apply_min_length(None if opts is None else opts.min_length_km)
         if opts is None:
             return
         self.stream_source.setCurrentIndex(max(0, self.stream_source.findData(opts.source)))
         self.stream_levels.setValue(opts.levels)
-        self.stream_min_length.setValue(opts.min_length_km)
         self.stream_spacing.setValue(opts.spacing_m)
         self.main_river.setText(opts.main_river)
         self.include_canals.setChecked(opts.include_canals)
@@ -346,6 +356,8 @@ class StreamsDialog(QDialog):
         spec = self.project.get_mesh(name) if self.project and name else None
         if spec is not None:
             self.set_stream_options(spec.streams)
+        else:
+            self._apply_min_length(None)
         self.refresh_summary()
 
     def persist_settings(self) -> None:

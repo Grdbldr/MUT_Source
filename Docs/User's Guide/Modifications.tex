@@ -1,8 +1,35 @@
 \label{chapter:modifications}
+\label{changes:2026.011}
+Changes in version 2026.011:
+\begin{itemize}
+\item {\sf cln initial head equals nearest gwf cell}: each \cln\ cell takes the starting head of the nearest \gwf\ cell (smallest three-dimensional distance from the \cln\ cell to a \gwf\ cell; a tie keeps the lowest \gwf\ cell index). The QGIS surface initial-head option writes this instruction when a \cln\ domain is included, after {\sf gwf initial head equals surface elevation}. {\sf cln initial head equals surface elevation} still uses \gwf\ column tops. See the CLN and GWF chapters.
+\end{itemize}
+
+\label{changes:2026.010}
+Changes in version 2026.010:
+\begin{itemize}
+\item {\sf drain return elevation} sets the drain elevation of a named drain return for the stress period just defined. A transient monthly climate with both a winter level and a summer level, and both date windows, writes one elevation per month. The season that covers more days of the month is used. A tie, or a month outside both windows, uses the winter level. Other climate conditions still use the winter level for every stress period. See Boundary Conditions.
+\end{itemize}
+
+\label{changes:2026.009}
+Changes in version 2026.009:
+\begin{itemize}
+\item A {\sf drain return name} is also a volumetric-budget label. Spaces and hyphens become underscores, and the label is cut at 16 characters. \mut\ writes that label to \texttt{.drtzone} (NAM type \texttt{DRTZ}) and a zone id on each \texttt{.drt} row. \mfus\ prints one IN/OUT line per dam, and post-processing adds \texttt{IN\_}/\texttt{OUT\_}{\em Label} columns to the VolumeBudget file and a {\em domain} to {\em Label} cell-by-cell variable next to {\em domain} to DRAINS. A drain with no name stays in \texttt{DRAINS (DRT)}. See Boundary Conditions and Model Execution.
+\end{itemize}
+
+\label{changes:2026.008}
+Changes in version 2026.008:
+\begin{itemize}
+\item {\sf drain return name} stores a dam name for the next {\sf swf drain return}. The build writes \fpath{*\_DRT.tecplot.dat}: one numeric zone per dam, titled with the dam name. \texttt{Role} 1 is a drain cell and \texttt{Role} 2 is that dam's recipient. A comment \texttt{! Dam: name} is kept as the name. A drain return with no name still builds. See Boundary Conditions.
+\end{itemize}
+
 \label{changes:2026.007}
 Changes in version 2026.007:
 \begin{itemize}
 \item Post-processing writes \fpath{_posto.modflow.MassBudget.tecplot.dat} from each solute's \texttt{MASS BUDGET} table in the listing file. One Tecplot zone per solute holds the mass rates. A run with no transport mass budget does not get this file. See Model Execution.
+\item QGIS Model Builder 0.8.100: a manual dam crest is pinned into the ground-surface triangulation. Every digitized vertex is a fixed node, and a segment longer than the dam size is split the same way a stream is. Rebuild the ground-surface mesh.
+\item QGIS Model Builder 0.8.101: an Ontario bathymetry query that returns {\tt Error performing query operation} is retried and then split into smaller areas. If the survey still cannot be downloaded, lake bottoms are estimated and the lakes download finishes.
+\item QGIS Model Builder 0.8.102: Initial heads puts the choice and the source-run path on full-width rows and drops the empty space under them.
 \end{itemize}
 
 \label{changes:2026.006}

@@ -3,7 +3,7 @@ module MUSG_BoundaryConditions
     ! Handles assignment of boundary conditions: CHD, DRN, RCH, WEL, Critical Depth, etc.
     
     use KindParameters
-    use GeneralRoutines, only: MAX_INST, MAX_STR, ErrFNum, ErrMsg, Msg, FileReadSTR
+    use GeneralRoutines, only: MAX_INST, MAX_STR, MAX_LBL, ErrFNum, ErrMsg, WarnMsg, Msg, FileReadSTR
     use GeneralRoutines, only: FMT_R4, FMT_R8, TmpSTR, UnitsOfLength, FileCreateSTR, MUTVersion
     use GeneralRoutines, only: bcheck, chosen, set, ConstantHead, Recharge, Drain, DrainReturn, Well, CriticalDepth, Evapotranspiration, ialloc, UnitsOfTime
     use ErrorHandling, only: ERR_LOGIC, HandleError
@@ -19,7 +19,7 @@ module MUSG_BoundaryConditions
     public :: AssignCHDtoDomain, AssignTransientCHDtoSWF, AssignDRNtoDomain, AssignDRTtoDomain, AssignRCHtoDomain
     public :: AssignTransientRCHtoDomain, AssignWELtoDomain, AssignEVTtoDomain
     public :: AssignCriticalDepthtoDomain, AssignCriticalDepthtoCellsSide1
-    public :: SetPendingCHDZoneName, SetPendingSWBCZoneName
+    public :: SetPendingCHDZoneName, SetPendingSWBCZoneName, SetPendingDRTName, SetDRTElevation
     public :: SetPendingGSTRInstanceName, AssignGSTRtoDomain, WriteGSTRFile
     public :: WriteDRTFile
     
@@ -307,6 +307,151 @@ module MUSG_BoundaryConditions
     end subroutine AssignDRNtoDomain
 
     !----------------------------------------------------------------------
+    subroutine SetPendingDRTName(FNumMUT, modflow)
+        ! Read the dam name for the next swf drain return. Spaces are kept.
+        implicit none
+        integer(i4) :: FNumMUT
+        type(ModflowProject) :: modflow
+        character(MAX_STR) :: line
+        integer(i4) :: n
+
+        read(FNumMUT,'(a)') line
+        line = adjustl(line)
+        n = len_trim(line)
+        if(n <= 0) then
+            call ErrMsg('drain return name: blank dam name')
+        end if
+        if(n > MAX_LBL) then
+            call WarnMsg('drain return name: dam name longer than 200 characters; truncated')
+            n = MAX_LBL
+        end if
+        modflow%PendingDRTName = ' '
+        modflow%PendingDRTName(1:n) = line(1:n)
+        call Msg('Drain return name: '//trim(modflow%PendingDRTName))
+    end subroutine SetPendingDRTName
+
+    !----------------------------------------------------------------------
+    subroutine ResolvePendingDRTName(modflow, nameId)
+        ! Map the pending dam name onto the project name table. 0 means no name was set.
+        implicit none
+        type(ModflowProject) :: modflow
+        integer(i4), intent(out) :: nameId
+        character(MAX_LBL) :: dname
+        integer(i4) :: i
+
+        dname = adjustl(modflow%PendingDRTName)
+        nameId = 0
+        if(len_trim(dname) < 1) return
+        do i=1,modflow%nDRTNames
+            if(modflow%DRTName(i) == dname) then
+                nameId = i
+                return
+            end if
+        end do
+        if(modflow%nDRTNames >= 100) then
+            call ErrMsg('drain return name: exceeded 100 dam names')
+        end if
+        modflow%nDRTNames = modflow%nDRTNames + 1
+        modflow%DRTName(modflow%nDRTNames) = dname
+        nameId = modflow%nDRTNames
+    end subroutine ResolvePendingDRTName
+
+    !----------------------------------------------------------------------
+    subroutine SetDRTElevation(FNumMUT, modflow)
+        ! Elevation for one named drain return in the stress period just defined.
+        implicit none
+        integer(i4) :: FNumMUT
+        type(ModflowProject) :: modflow
+        character(MAX_STR) :: line
+        character(MAX_LBL) :: dname
+        real(dp) :: elev
+        integer(i4) :: i, n, nameId, cap
+        integer(i4), allocatable :: iper(:), iid(:)
+        real(dp), allocatable :: rval(:)
+
+        if(modflow%nPeriods < 1) then
+            call ErrMsg('drain return elevation: must follow a stress period')
+        end if
+        read(FNumMUT,'(a)') line
+        line = adjustl(line)
+        n = len_trim(line)
+        if(n < 1) call ErrMsg('drain return elevation: blank dam name')
+        if(n > MAX_LBL) then
+            call WarnMsg('drain return elevation: dam name longer than 200 characters; truncated')
+            n = MAX_LBL
+        end if
+        dname = ' '
+        dname(1:n) = line(1:n)
+        read(FNumMUT,*) elev
+        nameId = 0
+        do i=1,modflow%nDRTNames
+            if(modflow%DRTName(i) == dname) nameId = i
+        end do
+        if(nameId < 1) call ErrMsg('drain return elevation: unknown dam "'//trim(dname)//'"')
+
+        if(.not. allocated(modflow%DRTElevPeriod)) then
+            allocate(modflow%DRTElevPeriod(64), modflow%DRTElevNameID(64), modflow%DRTElevValue(64))
+        end if
+        if(modflow%nDRTElev >= size(modflow%DRTElevPeriod)) then
+            cap = modflow%nDRTElev * 2
+            allocate(iper(cap), iid(cap), rval(cap))
+            iper(1:modflow%nDRTElev) = modflow%DRTElevPeriod(1:modflow%nDRTElev)
+            iid(1:modflow%nDRTElev) = modflow%DRTElevNameID(1:modflow%nDRTElev)
+            rval(1:modflow%nDRTElev) = modflow%DRTElevValue(1:modflow%nDRTElev)
+            call move_alloc(iper, modflow%DRTElevPeriod)
+            call move_alloc(iid, modflow%DRTElevNameID)
+            call move_alloc(rval, modflow%DRTElevValue)
+        end if
+        modflow%nDRTElev = modflow%nDRTElev + 1
+        modflow%DRTElevPeriod(modflow%nDRTElev) = modflow%nPeriods
+        modflow%DRTElevNameID(modflow%nDRTElev) = nameId
+        modflow%DRTElevValue(modflow%nDRTElev) = elev
+        modflow%DRTElevByPeriod = .true.
+        write(TmpSTR,'(a,i0,a,'//FMT_R8//')') 'Drain return elevation, period ',modflow%nPeriods, &
+            ': '//trim(dname)//' ', elev
+        call Msg(trim(TmpSTR))
+    end subroutine SetDRTElevation
+
+    !----------------------------------------------------------------------
+    real(dp) function DRTElevFor(modflow, nameId, iper, base)
+        ! Last stored elevation for this dam and stress period, otherwise the base elevation.
+        implicit none
+        type(ModflowProject) :: modflow
+        integer(i4), intent(in) :: nameId, iper
+        real(dp), intent(in) :: base
+        integer(i4) :: k
+
+        DRTElevFor = base
+        if(nameId < 1 .or. .not. modflow%DRTElevByPeriod) return
+        do k=1,modflow%nDRTElev
+            if(modflow%DRTElevPeriod(k) == iper .and. modflow%DRTElevNameID(k) == nameId) then
+                DRTElevFor = modflow%DRTElevValue(k)
+            end if
+        end do
+    end function DRTElevFor
+
+    !----------------------------------------------------------------------
+    subroutine DRTBudgetLabel(dname, label, cut)
+        ! 16-character budget name: spaces and hyphens become underscores.
+        implicit none
+        character(MAX_LBL), intent(in) :: dname
+        character(16), intent(out) :: label
+        logical, intent(out) :: cut
+        character(MAX_LBL) :: work
+        integer(i4) :: i, n
+
+        work = adjustl(dname)
+        n = len_trim(work)
+        do i=1,n
+            if(work(i:i) == ' ' .or. work(i:i) == '-') work(i:i) = '_'
+        end do
+        cut = n > 16
+        label = ' '
+        if(n > 16) n = 16
+        if(n > 0) label(1:n) = work(1:n)
+    end subroutine DRTBudgetLabel
+
+    !----------------------------------------------------------------------
     subroutine AssignDRTtoDomain(FNumMUT,modflow,domain)
         ! Assign Drain-Return (DRT) BC: chosen cells are sinks; nearest cell to xyz is recipient
         implicit none
@@ -314,7 +459,7 @@ module MUSG_BoundaryConditions
         type(ModflowProject) :: modflow
         type(ModflowDomain) :: domain
 
-        integer(i4) :: i, iRet, nAssigned
+        integer(i4) :: i, iRet, nAssigned, nameId
         real(dp) :: elev, cond, rfprop, x1, y1, z1, dist_min, f1
 
         read(FNumMUT,*) elev
@@ -348,17 +493,21 @@ module MUSG_BoundaryConditions
         call Msg(trim(TmpSTR))
         write(TmpSTR,'(a,'//FMT_R8//')') '  return fraction: ',rfprop
         call Msg(trim(TmpSTR))
+        call ResolvePendingDRTName(modflow, nameId)
+        if(nameId > 0) call Msg('  dam: '//trim(modflow%DRTName(nameId)))
 
         if(.not. allocated(domain%DrainReturnConductance)) then
             allocate(domain%DrainReturnConductance(domain%nCells), &
                      domain%DrainReturnElevation(domain%nCells), &
                      domain%DrainReturnRecipient(domain%nCells), &
-                     domain%DrainReturnFraction(domain%nCells), stat=ialloc)
+                     domain%DrainReturnFraction(domain%nCells), &
+                     domain%DrainReturnNameID(domain%nCells), stat=ialloc)
             call AllocChk(ialloc,'Cell drain-return arrays')
             domain%DrainReturnElevation(:) = -999.d0
             domain%DrainReturnConductance(:) = -999.d0
             domain%DrainReturnRecipient(:) = 0
             domain%DrainReturnFraction(:) = 0.0d0
+            domain%DrainReturnNameID(:) = 0
         end if
 
         nAssigned = 0
@@ -371,6 +520,7 @@ module MUSG_BoundaryConditions
                 domain%DrainReturnConductance(i) = cond
                 domain%DrainReturnRecipient(i) = iRet
                 domain%DrainReturnFraction(i) = rfprop
+                domain%DrainReturnNameID(i) = nameId
                 nAssigned = nAssigned + 1
                 write(TmpSTR,'(i8,2x,'//FMT_R8//',a,'//FMT_R8//',a,i8)') &
                     i, elev, '     '//TRIM(UnitsOfLength), cond, &
@@ -378,6 +528,7 @@ module MUSG_BoundaryConditions
                 call Msg(trim(TmpSTR))
             end if
         end do
+        modflow%PendingDRTName = ' '
         if(nAssigned < 1) call ErrMsg('swf drain return: no chosen cells for drain sink')
 
         if(modflow%iDRT == 0) then
@@ -395,19 +546,43 @@ module MUSG_BoundaryConditions
         ! Write unstructured DRT file with RETURNFLOW (global ND / NR)
         implicit none
         type(ModflowProject) :: Modflow
-        integer(i4) :: i, nTot, offGWF, offCLN, ndGlob, nrGlob, iRet
+        integer(i4) :: i, j, nTot, offGWF, offCLN, ndGlob, nrGlob, iRet, idrtc, nameId, iper, nPer
+        real(dp) :: elevUse
+        character(16) :: lab(100)
+        logical :: cut
+        character(80) :: fmtRow
 
         nTot = Modflow%GWF%nDRTCells + Modflow%CLN%nDRTCells + Modflow%SWF%nDRTCells
         if(nTot < 1 .or. Modflow%iDRT == 0) return
 
+        idrtc = 0
+        if(Modflow%nDRTNames > 0 .and. allocated(Modflow%GWF%DrainReturnNameID)) then
+            do i=1,Modflow%GWF%nCells
+                if(bcheck(Modflow%GWF%Cell(i)%is,DrainReturn)) then
+                    if(Modflow%GWF%DrainReturnNameID(i) > 0) idrtc = Modflow%GWF%iCBB
+                end if
+            end do
+        end if
+
         ! Item 1: MXADRT IDRTCB NPDRT MXL RETURNFLOW
-        write(Modflow%iDRT,*) nTot, 0, 0, 0, 'RETURNFLOW'
-        ! Stress period 1: ITMP = number of drains
-        write(Modflow%iDRT,*) nTot
+        ! IDRTCB is the GWF budget unit when a named drain is on GWF. SWF and CLN
+        ! zone records are written to those domains' own budget files.
+        write(Modflow%iDRT,*) nTot, idrtc, 0, 0, 'RETURNFLOW'
+
+        if(Modflow%nDRTNames > 0) then
+            fmtRow = '(i8,2x,2('//FMT_R8//'),i8,2x,'//FMT_R8//',i8,1x)'
+        else
+            fmtRow = '(i8,2x,2('//FMT_R8//'),i8,2x,'//FMT_R8//')'
+        end if
 
         offGWF = 0
         offCLN = Modflow%GWF%nCells
-        ! SWF global offset applied below
+        nPer = 1
+        if(Modflow%DRTElevByPeriod) nPer = max(1, Modflow%nPeriods)
+        ! One list per stress period when elevations change. Otherwise one list;
+        ! later periods are reused with ITMP = -1 by the caller.
+        do iper=1,nPer
+        write(Modflow%iDRT,*) nTot
 
         if(allocated(Modflow%GWF%DrainReturnConductance)) then
             do i=1,Modflow%GWF%nCells
@@ -415,9 +590,11 @@ module MUSG_BoundaryConditions
                     iRet = Modflow%GWF%DrainReturnRecipient(i)
                     ndGlob = offGWF + i
                     nrGlob = offGWF + iRet
-                    write(Modflow%iDRT,'(i8,2x,2('//FMT_R8//'),i8,2x,'//FMT_R8//')') &
-                        ndGlob, Modflow%GWF%DrainReturnElevation(i), Modflow%GWF%DrainReturnConductance(i), &
-                        nrGlob, Modflow%GWF%DrainReturnFraction(i)
+                    nameId = 0
+                    if(allocated(Modflow%GWF%DrainReturnNameID)) nameId = Modflow%GWF%DrainReturnNameID(i)
+                    elevUse = DRTElevFor(Modflow, nameId, iper, Modflow%GWF%DrainReturnElevation(i))
+                    call WriteDRTRow(Modflow, ndGlob, nrGlob, elevUse, &
+                        Modflow%GWF%DrainReturnConductance(i), Modflow%GWF%DrainReturnFraction(i), nameId, fmtRow)
                 end if
             end do
         end if
@@ -428,9 +605,11 @@ module MUSG_BoundaryConditions
                     iRet = Modflow%CLN%DrainReturnRecipient(i)
                     ndGlob = offCLN + i
                     nrGlob = offCLN + iRet
-                    write(Modflow%iDRT,'(i8,2x,2('//FMT_R8//'),i8,2x,'//FMT_R8//')') &
-                        ndGlob, Modflow%CLN%DrainReturnElevation(i), Modflow%CLN%DrainReturnConductance(i), &
-                        nrGlob, Modflow%CLN%DrainReturnFraction(i)
+                    nameId = 0
+                    if(allocated(Modflow%CLN%DrainReturnNameID)) nameId = Modflow%CLN%DrainReturnNameID(i)
+                    elevUse = DRTElevFor(Modflow, nameId, iper, Modflow%CLN%DrainReturnElevation(i))
+                    call WriteDRTRow(Modflow, ndGlob, nrGlob, elevUse, &
+                        Modflow%CLN%DrainReturnConductance(i), Modflow%CLN%DrainReturnFraction(i), nameId, fmtRow)
                 end if
             end do
         end if
@@ -441,13 +620,55 @@ module MUSG_BoundaryConditions
                     iRet = Modflow%SWF%DrainReturnRecipient(i)
                     ndGlob = Modflow%GWF%nCells + Modflow%CLN%nCells + i
                     nrGlob = Modflow%GWF%nCells + Modflow%CLN%nCells + iRet
-                    write(Modflow%iDRT,'(i8,2x,2('//FMT_R8//'),i8,2x,'//FMT_R8//')') &
-                        ndGlob, Modflow%SWF%DrainReturnElevation(i), Modflow%SWF%DrainReturnConductance(i), &
-                        nrGlob, Modflow%SWF%DrainReturnFraction(i)
+                    nameId = 0
+                    if(allocated(Modflow%SWF%DrainReturnNameID)) nameId = Modflow%SWF%DrainReturnNameID(i)
+                    elevUse = DRTElevFor(Modflow, nameId, iper, Modflow%SWF%DrainReturnElevation(i))
+                    call WriteDRTRow(Modflow, ndGlob, nrGlob, elevUse, &
+                        Modflow%SWF%DrainReturnConductance(i), Modflow%SWF%DrainReturnFraction(i), nameId, fmtRow)
                 end if
             end do
         end if
+        end do
+
+        if(Modflow%nDRTNames > 0) then
+            do i=1,Modflow%nDRTNames
+                call DRTBudgetLabel(Modflow%DRTName(i), lab(i), cut)
+                if(cut) call WarnMsg('drain return name "'//trim(Modflow%DRTName(i))// &
+                    '" budget label cut to "'//trim(lab(i))//'"')
+                do j=1,i-1
+                    if(lab(j) == lab(i)) call ErrMsg('drain return names "'//trim(Modflow%DRTName(j))// &
+                        '" and "'//trim(Modflow%DRTName(i))//'" share budget label '//trim(lab(i)))
+                end do
+            end do
+            Modflow%FNameDRTZONE = trim(Modflow%Prefix)//'.drtzone'
+            call OpenAscii(Modflow%iDRTZONE, Modflow%FNameDRTZONE)
+            call Msg(FileCreateSTR//'Modflow project file: '//trim(Modflow%FNameDRTZONE))
+            write(Modflow%iNAM,'(a,i4,a)') 'DRTZ ',Modflow%iDRTZONE,' '//trim(Modflow%FNameDRTZONE)
+            write(Modflow%iDRTZONE,'(a,a)') '# MODFLOW-USG DRTZONE file written by Modflow-User-Tools version ',trim(MUTVersion)
+            write(Modflow%iDRTZONE,*) Modflow%nDRTNames
+            do i=1,Modflow%nDRTNames
+                write(Modflow%iDRTZONE,'(i8,2x,a)') i, trim(lab(i))
+            end do
+            ! Keep the unit reserved. The name file still points USG at it.
+            ! Freeing it lets the next package (VEL) reuse the same number.
+            close(Modflow%iDRTZONE)
+        end if
     end subroutine WriteDRTFile
+
+    !----------------------------------------------------------------------
+    subroutine WriteDRTRow(Modflow, ndGlob, nrGlob, elev, cond, frac, nameId, fmtRow)
+        implicit none
+        type(ModflowProject) :: Modflow
+        integer(i4), intent(in) :: ndGlob, nrGlob, nameId
+        real(dp), intent(in) :: elev, cond, frac
+        character(*), intent(in) :: fmtRow
+
+        if(Modflow%nDRTNames > 0) then
+            write(Modflow%iDRT,fmtRow) ndGlob, elev, cond, nrGlob, frac, nameId
+        else
+            write(Modflow%iDRT,fmtRow) ndGlob, elev, cond, nrGlob, frac
+        end if
+    end subroutine WriteDRTRow
     
     !----------------------------------------------------------------------
     subroutine AssignRCHtoDomain(FNumMUT,modflow,domain) 

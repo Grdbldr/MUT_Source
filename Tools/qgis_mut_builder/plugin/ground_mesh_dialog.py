@@ -6,16 +6,20 @@ from pathlib import Path
 
 from qgis.core import (
     QgsApplication,
+    QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
     QgsCoordinateTransformContext,
+    QgsGeometry,
     QgsMapLayerProxyModel,
     QgsProject,
     QgsSettings,
     QgsVectorFileWriter,
 )
 from qgis.gui import QgsFileWidget, QgsMapLayerComboBox
-from qgis.PyQt.QtCore import QUrl
+from qgis.PyQt.QtCore import Qt, QUrl
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -24,16 +28,28 @@ from qgis.PyQt.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+from ..core.flow_control import DEFAULT_CONDUCTANCE
+from ..core.manual_dams import (
+    Z_MODE_CONSTANT,
+    Z_MODE_DEM,
+    ManualDam,
+    apply_crest_to_mesh,
+    load_manual_dams,
+    normalize_mmdd,
+    save_manual_dams,
+)
 from ..core.mesh import mesh_outputs, preview
 from ..core.project import STREAM_SOURCES, MeshSpec, Project, StreamOptions
 from ..core.qgis_project import (
@@ -44,14 +60,44 @@ from ..core.qgis_project import (
     release_dam_layers,
     release_mesh_layers,
     release_streams_preview,
+    show_manual_dams,
     streams_layer,
 )
 from ..core.settings_persist import merge_mesh_gridding
-from ..core.streams import SOURCE_LABELS
+from ..core.streams import (
+    SOURCE_LABELS,
+    min_length_tooltip,
+    project_boundary_area_km2,
+    resolve_min_length_km,
+)
 from .focus_dialog import FocusAreaDialog
+from .map_digitize import DigitizeLineTool, DigitizePointTool
 from .settings_ui import remember_name, select_combo_name
 from .task import DamsTask, GroundMeshTask, StreamsTask
 from .wizard import SETTINGS, _spin
+
+
+def _mmdd_edit() -> QLineEdit:
+    box = QLineEdit()
+    box.setPlaceholderText("MM-DD")
+    box.setMaxLength(5)
+    box.setMaximumWidth(72)
+    return box
+
+
+def _mmdd_pair() -> tuple[QLineEdit, QLineEdit]:
+    return _mmdd_edit(), _mmdd_edit()
+
+
+def _mmdd_row(start: QLineEdit, end: QLineEdit) -> QWidget:
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(start)
+    layout.addWidget(QLabel("to"))
+    layout.addWidget(end)
+    layout.addStretch(1)
+    return row
 
 
 def _int_spin(lo: int, hi: int, value: int) -> QSpinBox:
@@ -73,6 +119,10 @@ class GroundMeshDialog(QDialog):
         self.stream_task: StreamsTask | None = None
         self.dams_task: DamsTask | None = None
         self._last_network = None
+        self._manual_dams: list[ManualDam] = []
+        self._digitize_tool = None
+        self._prev_map_tool = None
+        self._manual_block = False
 
         layout = QVBoxLayout(self)
         intro = QLabel(
@@ -81,7 +131,9 @@ class GroundMeshDialog(QDialog):
             "at ground surface. Set a target size for the regional boundary and interior, and separate "
             "sizes for rivers, lakes, lake edges and dams. "
             "Observation points and water wells are included as fixed nodes "
-            "when this mesh is built (rebuild after you add them)."
+            "when this mesh is built (rebuild after you add them). "
+            "Manual dam crest vertices are fixed nodes in the triangulation, "
+            "the same way stream nodes are."
         )
         intro.setWordWrap(True)
         self.intro = intro
@@ -176,7 +228,7 @@ class GroundMeshDialog(QDialog):
         self.layer.setToolTip("Other fixed nodes (shafts, structures). Observation points and wells are added automatically.")
         self.file = QgsFileWidget()
         self.file.setFilter("Vector files (*.shp *.gpkg *.geojson *.json *.csv);;All files (*)")
-        rows = (
+        rows = [
             ("Regional boundary", self.spacing),
             ("Boundary simplification", self.tolerance),
             ("Regional interior", self.target_size),
@@ -186,22 +238,12 @@ class GroundMeshDialog(QDialog):
             ("Dams", self.dam_cell),
             ("Other fixed points", self.layer),
             ("... or fixed points file", self.file),
-        )
+        ]
         if self.embedded:
-            columns = QHBoxLayout(box)
-            left = QFormLayout()
-            right = QFormLayout()
-            columns.addLayout(left)
-            columns.addLayout(right)
-            split = (len(rows) + 1) // 2
-            for caption, widget in rows[:split]:
-                left.addRow(caption, widget)
-            for caption, widget in rows[split:]:
-                right.addRow(caption, widget)
-        else:
-            form = QFormLayout(box)
-            for caption, widget in rows:
-                form.addRow(caption, widget)
+            rows = [row for row in rows if row[1] not in (self.stream_cell, self.lake_cell, self.lake_edge, self.dam_cell)]
+        form = QFormLayout(box)
+        for caption, widget in rows:
+            form.addRow(caption, widget)
         for box_ in (self.spacing, self.target_size, self.tolerance):
             box_.valueChanged.connect(self.show_preview)
         return box
@@ -212,13 +254,6 @@ class GroundMeshDialog(QDialog):
         self.surface_note = QLabel("")
         self.surface_note.setWordWrap(True)
         form.addRow(self.surface_note)
-        if self.embedded:
-            flag = QLabel(
-                "Not a Chapter 3 instruction. Ranked rivers become mesh edges. "
-                "Find streams stays off until the ground surface exists."
-            )
-            flag.setWordWrap(True)
-            form.addRow(flag)
         self.stream_source = QComboBox()
         for key in STREAM_SOURCES:
             self.stream_source.addItem(SOURCE_LABELS[key], key)
@@ -227,7 +262,8 @@ class GroundMeshDialog(QDialog):
         self.stream_levels = _int_spin(1, 6, 2)
         self.stream_levels.setToolTip("1 = the main river only; 2 = also tributaries; ...")
         form.addRow("Levels", self.stream_levels)
-        self.stream_min_length = _spin(0, 1000, 5, 1, " km", 1)
+        self.stream_min_length = _spin(0, 1000, 5, 1, " km", 0.1)
+        self.stream_min_length.setToolTip(min_length_tooltip(None))
         form.addRow("Minimum stream length", self.stream_min_length)
         self.main_river = QLineEdit()
         self.main_river.setPlaceholderText("optional, e.g. Grand River")
@@ -236,6 +272,8 @@ class GroundMeshDialog(QDialog):
         form.addRow("", self.include_canals)
         self.dem_threshold = _spin(0.01, 100000, 10, 2, " km2", 1)
         form.addRow("DEM stream threshold", self.dem_threshold)
+        if self.embedded:
+            form.addRow("Target element size", self.stream_cell)
         self.find_button = QPushButton("Find streams")
         self.find_button.clicked.connect(self.find_streams)
         form.addRow(self.find_button)
@@ -246,31 +284,122 @@ class GroundMeshDialog(QDialog):
         return box
 
     def _lakes_box(self) -> QGroupBox:
-        box = QGroupBox("Lakes")
+        box = QGroupBox("")
         form = QFormLayout(box)
         self.lake_status = QLabel("Open a project file.")
         self.lake_status.setWordWrap(True)
         form.addRow(self.lake_status)
+        if self.embedded:
+            form.addRow("Inside lakes", self.lake_cell)
+            form.addRow("Shoreline", self.lake_edge)
         return box
 
     def _dams_box(self) -> QGroupBox:
-        box = QGroupBox("Dams")
+        box = QGroupBox("")
         form = QFormLayout(box)
         if self.embedded:
             flag = QLabel(
-                "Not a Chapter 3 instruction. Dam crests are mesh edges. "
-                "The same inventory supplies SWF drain return under Boundary Conditions."
+                "Dam crests and operating levels are set on Conceptual Model, "
+                "Dams and control structures. Apply crest elevations here after the mesh exists."
             )
             flag.setWordWrap(True)
             form.addRow(flag)
         self.dam_status = QLabel("Open a project file.")
         self.dam_status.setWordWrap(True)
         form.addRow(self.dam_status)
-        self.dam_refresh = QCheckBox("Refresh downloaded inventories")
-        form.addRow("", self.dam_refresh)
-        self.dams_button = QPushButton("Find dams")
-        self.dams_button.clicked.connect(self.find_dams)
-        form.addRow(self.dams_button)
+        # Inventory search stays on Conceptual Model Download. The standalone dialog still offers it.
+        if self.embedded:
+            self.dam_refresh = None
+            self.dams_button = None
+        else:
+            self.dam_refresh = QCheckBox("Refresh downloaded inventories")
+            form.addRow("", self.dam_refresh)
+            self.dams_button = QPushButton("Find dams")
+            self.dams_button.clicked.connect(self.find_dams)
+            form.addRow(self.dams_button)
+        if self.embedded:
+            form.addRow("Target element size", self.dam_cell)
+
+        manual = QGroupBox("Manual dam")
+        manual_form = QFormLayout(manual)
+        self.manual_list = QListWidget()
+        self.manual_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.manual_list.setUniformItemSizes(True)
+        self.manual_list.ensurePolished()
+        self.manual_list.addItem(" ")
+        row_h = self.manual_list.sizeHintForRow(0)
+        self.manual_list.clear()
+        if row_h < 1:
+            row_h = self.manual_list.fontMetrics().height() + 4
+        self.manual_list.setFixedHeight(row_h * 3 + 2 * self.manual_list.frameWidth())
+        self.manual_list.currentRowChanged.connect(self._manual_selection_changed)
+        manual_form.addRow(self.manual_list)
+        row = QHBoxLayout()
+        self.manual_add = QPushButton("Add")
+        self.manual_add.clicked.connect(self._manual_add)
+        self.manual_remove = QPushButton("Remove")
+        self.manual_remove.clicked.connect(self._manual_remove)
+        row.addWidget(self.manual_add)
+        row.addWidget(self.manual_remove)
+        manual_form.addRow(row)
+        self.manual_name = QLineEdit()
+        self.manual_name.setPlaceholderText("e.g. Laurel Creek Dam")
+        self.manual_name.editingFinished.connect(self._manual_fields_changed)
+        manual_form.addRow("Name", self.manual_name)
+        self.manual_lake = QLineEdit()
+        self.manual_lake.setPlaceholderText("Optional lake name")
+        self.manual_lake.editingFinished.connect(self._manual_fields_changed)
+        manual_form.addRow("Lake", self.manual_lake)
+        self.manual_winter = _spin(-1, 10000, -1, 2, " m", 0.1)
+        self.manual_winter.setSpecialValueText("(none)")
+        self.manual_winter.valueChanged.connect(self._manual_fields_changed)
+        manual_form.addRow("Winter level", self.manual_winter)
+        self.manual_winter_from, self.manual_winter_to = _mmdd_pair()
+        self.manual_winter_from.editingFinished.connect(self._manual_fields_changed)
+        self.manual_winter_to.editingFinished.connect(self._manual_fields_changed)
+        manual_form.addRow("Winter from / to", _mmdd_row(self.manual_winter_from, self.manual_winter_to))
+        self.manual_summer = _spin(-1, 10000, -1, 2, " m", 0.1)
+        self.manual_summer.setSpecialValueText("(none)")
+        self.manual_summer.valueChanged.connect(self._manual_fields_changed)
+        manual_form.addRow("Summer level", self.manual_summer)
+        self.manual_summer_from, self.manual_summer_to = _mmdd_pair()
+        self.manual_summer_from.editingFinished.connect(self._manual_fields_changed)
+        self.manual_summer_to.editingFinished.connect(self._manual_fields_changed)
+        manual_form.addRow("Summer from / to", _mmdd_row(self.manual_summer_from, self.manual_summer_to))
+        self.manual_conductance = _spin(1, 1.0e12, DEFAULT_CONDUCTANCE, 0, " m2/d", 100000)
+        self.manual_conductance.valueChanged.connect(self._manual_fields_changed)
+        manual_form.addRow("Drain conductance", self.manual_conductance)
+        self.manual_z_dem = QRadioButton("From DEM (focus 1 m when available)")
+        self.manual_z_const = QRadioButton("Top of dam")
+        self.manual_z_dem.setChecked(True)
+        z_group = QButtonGroup(manual)
+        z_group.addButton(self.manual_z_dem)
+        z_group.addButton(self.manual_z_const)
+        self.manual_z_dem.toggled.connect(self._manual_z_mode_changed)
+        manual_form.addRow(self.manual_z_dem)
+        manual_form.addRow(self.manual_z_const)
+        self.manual_z_value = _spin(-1, 10000, -1, 2, " m", 0.1)
+        self.manual_z_value.setSpecialValueText("(none)")
+        self.manual_z_value.valueChanged.connect(self._manual_fields_changed)
+        manual_form.addRow("Top of dam", self.manual_z_value)
+        self.manual_digitize_crest = QPushButton("Digitize crest")
+        self.manual_digitize_crest.clicked.connect(lambda: self._start_digitize("crest"))
+        self.manual_digitize_spill = QPushButton("Digitize spill point")
+        self.manual_digitize_spill.clicked.connect(lambda: self._start_digitize("spill"))
+        self.manual_digitize_return = QPushButton("Digitize return point")
+        self.manual_digitize_return.clicked.connect(lambda: self._start_digitize("return"))
+        manual_form.addRow(self.manual_digitize_crest)
+        manual_form.addRow(self.manual_digitize_spill)
+        manual_form.addRow(self.manual_digitize_return)
+        self.manual_apply = QPushButton("Apply crest elevations")
+        self.manual_apply.clicked.connect(self._apply_crest_elevations)
+        self.manual_box = manual
+        form.addRow(self.manual_apply)
+        self.manual_status = QLabel("")
+        self.manual_status.setWordWrap(True)
+        manual_form.addRow(self.manual_status)
+        form.addRow(manual)
+        self._manual_z_mode_changed()
         return box
 
     def _smooth_box(self) -> QGroupBox:
@@ -278,12 +407,12 @@ class GroundMeshDialog(QDialog):
         form = QFormLayout(box)
         if self.embedded:
             flag = QLabel(
-                "Not a Chapter 3 instruction. Laplacian smoothing of free nodes is a mesh-quality option."
+                "Laplacian smoothing of free nodes is a mesh-quality option."
             )
             flag.setWordWrap(True)
             form.addRow(flag)
         self.smooth_tol = _spin(0.001, 10, 0.01, 3, " m", 0.01)
-        self.smooth_tol.setToolTip("Stop when the largest free-node move in a pass is below this. Boundary, shore, dam and stream nodes stay fixed.")
+        self.smooth_tol.setToolTip("Stop when the largest free-node move in a pass is below this. Boundary, dam and stream nodes stay fixed. Nodes generated around lakes are not fixed.")
         form.addRow("Smoothing tolerance", self.smooth_tol)
         self.smooth_max = _int_spin(1, 100, 10)
         form.addRow("Max smoothing passes", self.smooth_max)
@@ -301,7 +430,21 @@ class GroundMeshDialog(QDialog):
         QgsApplication.processEvents()
 
     def _surface_ready(self) -> bool:
-        return self.project is not None and (self.project.surfaces_dir / "ground_top.tif").is_file()
+        """True when Conceptual Model Download has written a ground surface.
+
+        That step writes ``1_data/surfaces/ground_top.tif`` and loads it as the
+        Ground surface layer. Either the file or that layer is enough for
+        Find streams and Find dams.
+        """
+        if self.project is not None and (self.project.surfaces_dir / "ground_top.tif").is_file():
+            return True
+        for layer in QgsProject.instance().mapLayersByName("Ground surface"):
+            if not layer.isValid():
+                continue
+            source = layer.source().split("|", 1)[0].strip()
+            if source and Path(source).is_file():
+                return True
+        return False
 
     def _hide_file_row(self) -> None:
         self.yaml.hide()
@@ -356,6 +499,7 @@ class GroundMeshDialog(QDialog):
         self.name.blockSignals(False)
         if not path or not Path(path).is_file():
             self.summary.setText("Open a project file.")
+            self._reload_manual_dams()
             self.update_buttons()
             return
         try:
@@ -366,6 +510,7 @@ class GroundMeshDialog(QDialog):
             return
         QgsSettings().setValue(f"{SETTINGS}/mesh_project", path)
         self.project = project
+        self._reload_manual_dams()
         names = [m.name for m in project.meshes]
         self.name.blockSignals(True)
         self.name.clear()
@@ -402,12 +547,18 @@ class GroundMeshDialog(QDialog):
                 opts = spec.streams
                 self.stream_source.setCurrentIndex(max(0, self.stream_source.findData(opts.source)))
                 self.stream_levels.setValue(opts.levels)
-                self.stream_min_length.setValue(opts.min_length_km)
                 self.main_river.setText(opts.main_river)
                 self.include_canals.setChecked(opts.include_canals)
                 self.dem_threshold.setValue(opts.dem_threshold_km2)
             self.file.setFilePath(spec.fixed_points_file)
+        stored = spec.streams.min_length_km if spec is not None and spec.streams is not None else None
+        self._apply_min_length(stored)
         self.show_preview()
+
+    def _apply_min_length(self, stored: float | None) -> None:
+        area = project_boundary_area_km2(self.project) if self.project is not None else None
+        self.stream_min_length.setToolTip(min_length_tooltip(area))
+        self.stream_min_length.setValue(resolve_min_length_km(stored, area))
 
     def persist_settings(self) -> None:
         if self.project is None or not self.mesh_name():
@@ -434,14 +585,16 @@ class GroundMeshDialog(QDialog):
         self.lake_status.setText(
             f"Lakes from the regional run: <tt>{lakes}</tt>"
             if lakes.is_file()
-            else "<b>No lakes.geojson yet</b> — build the ground surface with lake bathymetry first."
+            else "<b>No lakes.geojson yet</b> — download the ground surface on Conceptual Model first."
         )
         inventory = self.project.output_path / "1_data" / "dams" / "control_structures.geojson"
-        self.dam_status.setText(
-            f"Dam inventory: <tt>{inventory}</tt>"
-            if inventory.is_file()
-            else "No dam inventory yet — click Find dams when control stages are needed."
-        )
+        if inventory.is_file():
+            dam_text = f"Dam inventory: <tt>{inventory}</tt>"
+        elif self.embedded:
+            dam_text = "No dam inventory yet — download dams on Conceptual Model."
+        else:
+            dam_text = "No dam inventory yet — click Find dams when control stages are needed."
+        self.dam_status.setText(dam_text)
         try:
             info = preview(self.project, self.trial_spec())
         except (RuntimeError, ValueError) as exc:
@@ -463,20 +616,67 @@ class GroundMeshDialog(QDialog):
         ready = self.project is not None and bool(self.mesh_name())
         surface = self._surface_ready()
         self.build_button.setEnabled(ready and not busy)
-        self.find_button.setEnabled(ready and not busy and surface)
-        dams_ready = (
-            self.project is not None
-            and self.project.has_boundary
-            and bool(self.project.boundary_file)
-            and Path(self.project.boundary_file).is_file()
-        )
-        self.dams_button.setEnabled(dams_ready and not busy and surface)
-        if surface:
+        # The mesh name sits on a later step. An existing ground_top.tif is enough.
+        self.find_button.setEnabled(self.project is not None and not busy and surface)
+        if self.dams_button is not None:
+            dams_ready = (
+                self.project is not None
+                and self.project.has_boundary
+                and bool(self.project.boundary_file)
+                and Path(self.project.boundary_file).is_file()
+            )
+            self.dams_button.setEnabled(dams_ready and not busy and surface)
+        has_manual = self._current_manual() is not None
+        crest_ready = has_manual and len(self._current_manual().crest_xy) >= 2
+        mesh_built = False
+        if self.project is not None:
+            mesh_built = any(m.status == "built" for m in self.project.meshes)
+        for widget in (
+            self.manual_add,
+            self.manual_remove,
+            self.manual_digitize_crest,
+            self.manual_digitize_spill,
+            self.manual_digitize_return,
+        ):
+            widget.setEnabled(self.project is not None and not busy)
+        self.manual_remove.setEnabled(self.project is not None and not busy and has_manual)
+        self.manual_digitize_crest.setEnabled(self.project is not None and not busy and has_manual)
+        self.manual_digitize_spill.setEnabled(self.project is not None and not busy and has_manual)
+        self.manual_digitize_return.setEnabled(self.project is not None and not busy and has_manual)
+        self.manual_apply.setEnabled(self.project is not None and not busy and crest_ready and mesh_built)
+        included_dams = not self.embedded or self.project is None or self.project.options.include_dams
+        if not included_dams:
+            for widget in (
+                self.manual_add,
+                self.manual_remove,
+                self.manual_digitize_crest,
+                self.manual_digitize_spill,
+                self.manual_digitize_return,
+                self.manual_apply,
+            ):
+                widget.setEnabled(False)
+            if self.dams_button is not None:
+                self.dams_button.setEnabled(False)
+        included_streams = not self.embedded or self.project is None or self.project.options.include_streams
+        if not included_streams:
+            self.find_button.setEnabled(False)
+        if self.embedded:
+            if not included_streams:
+                note = (
+                    "Streams are not included. Turn Include on under Conceptual Model, "
+                    "Streams and stream gauges. Downloaded lines stay on disk."
+                )
+            else:
+                note = "Ranked rivers become mesh edges."
+                if not surface:
+                    note += " Find streams stays off until Conceptual Model has downloaded the ground surface."
+            self.surface_note.setText(note)
+        elif surface:
             self.surface_note.setText("")
         else:
             self.surface_note.setText(
-                "Find streams and Find dams stay off until Groundwater Flow / Defining the Top Elevation "
-                "has written ground_top.tif. A mesh without rivers, lakes, or dams can be built before that."
+                "Find streams and Find dams stay off until ground_top.tif is in this project. "
+                "A mesh without rivers, lakes, or dams can be built before that."
             )
         self.cancel_button.setEnabled(busy)
         existing = self.project.get_mesh(self.mesh_name()) if self.project and self.mesh_name() else None
@@ -551,7 +751,11 @@ class GroundMeshDialog(QDialog):
         self.show_preview()
 
     def find_streams(self) -> None:
-        if self.project is None or self.busy() or not self.mesh_name():
+        if self.project is None or self.busy() or not self._surface_ready():
+            return
+        if not self.mesh_name():
+            self.name.setEditText("Regional")
+        if not self.mesh_name():
             return
         spec = self.trial_spec()
         self.project.set_mesh(spec)
@@ -583,11 +787,270 @@ class GroundMeshDialog(QDialog):
         if layer.isValid():
             qproject.addMapLayer(layer)
 
+    def _reload_manual_dams(self) -> None:
+        self._manual_dams = load_manual_dams(self.project) if self.project is not None else []
+        self._refresh_manual_list()
+        if self.project is not None:
+            show_manual_dams(QgsProject.instance(), self.project)
+
+    def _refresh_manual_list(self) -> None:
+        self._manual_block = True
+        row = self.manual_list.currentRow()
+        self.manual_list.clear()
+        for dam in self._manual_dams:
+            self.manual_list.addItem(dam.name or "(unnamed)")
+        if 0 <= row < self.manual_list.count():
+            self.manual_list.setCurrentRow(row)
+        elif self.manual_list.count():
+            self.manual_list.setCurrentRow(0)
+        self._manual_block = False
+        self._manual_selection_changed()
+
+    def _current_manual(self) -> ManualDam | None:
+        row = self.manual_list.currentRow()
+        if row < 0 or row >= len(self._manual_dams):
+            return None
+        return self._manual_dams[row]
+
+    def _manual_selection_changed(self, _row: int = -1) -> None:
+        if self._manual_block:
+            return
+        dam = self._current_manual()
+        self._manual_block = True
+        if dam is None:
+            self.manual_name.clear()
+            self.manual_lake.clear()
+            self.manual_winter.setValue(-1)
+            self.manual_winter_from.clear()
+            self.manual_winter_to.clear()
+            self.manual_summer.setValue(-1)
+            self.manual_summer_from.clear()
+            self.manual_summer_to.clear()
+            self.manual_conductance.setValue(DEFAULT_CONDUCTANCE)
+            self.manual_z_dem.setChecked(True)
+            self.manual_z_value.setValue(-1)
+            self.manual_status.setText("")
+        else:
+            self.manual_name.setText(dam.name)
+            self.manual_lake.setText(dam.lake)
+            self.manual_winter.setValue(-1 if dam.winter_level_m is None else float(dam.winter_level_m))
+            self.manual_winter_from.setText(dam.winter_from)
+            self.manual_winter_to.setText(dam.winter_to)
+            summer = dam.summer_level_m if dam.summer_level_m is not None else dam.control_m
+            self.manual_summer.setValue(-1 if summer is None else float(summer))
+            self.manual_summer_from.setText(dam.summer_from)
+            self.manual_summer_to.setText(dam.summer_to)
+            self.manual_conductance.setValue(
+                DEFAULT_CONDUCTANCE if dam.conductance is None else float(dam.conductance)
+            )
+            if dam.z_mode == Z_MODE_CONSTANT:
+                self.manual_z_const.setChecked(True)
+            else:
+                self.manual_z_dem.setChecked(True)
+            top = dam.top_of_dam_m if dam.top_of_dam_m is not None else dam.z_constant_m
+            self.manual_z_value.setValue(-1 if top is None else float(top))
+            bits = []
+            if len(dam.crest_xy) >= 2:
+                bits.append(f"crest {len(dam.crest_xy)} vertices")
+            if dam.spill_xy is not None:
+                bits.append("spill set")
+            if dam.return_xy is not None:
+                bits.append("return set")
+            self.manual_status.setText(", ".join(bits) if bits else "Digitize a crest polyline.")
+        self._manual_block = False
+        self._manual_z_mode_changed()
+        self.update_buttons()
+
+    def _manual_z_mode_changed(self, _checked: bool = False) -> None:
+        constant = self.manual_z_const.isChecked()
+        self.manual_z_value.setEnabled(constant)
+        if not self._manual_block:
+            self._manual_fields_changed()
+
+    def _read_mmdd(self, box: QLineEdit) -> str:
+        raw = box.text().strip()
+        norm = normalize_mmdd(raw)
+        if norm != raw:
+            self._manual_block = True
+            box.setText(norm)
+            self._manual_block = False
+        return norm
+
+    def _manual_fields_changed(self) -> None:
+        if self._manual_block:
+            return
+        dam = self._current_manual()
+        if dam is None:
+            return
+        dam.name = self.manual_name.text().strip() or dam.name
+        dam.lake = self.manual_lake.text().strip()
+        dam.winter_level_m = None if self.manual_winter.value() < 0 else float(self.manual_winter.value())
+        dam.winter_from = self._read_mmdd(self.manual_winter_from)
+        dam.winter_to = self._read_mmdd(self.manual_winter_to)
+        dam.summer_level_m = None if self.manual_summer.value() < 0 else float(self.manual_summer.value())
+        dam.summer_from = self._read_mmdd(self.manual_summer_from)
+        dam.summer_to = self._read_mmdd(self.manual_summer_to)
+        dam.conductance = float(self.manual_conductance.value())
+        dam.control_m = dam.summer_level_m if dam.summer_level_m is not None else dam.winter_level_m
+        dam.top_of_dam_m = None if self.manual_z_value.value() < 0 else float(self.manual_z_value.value())
+        dam.z_mode = Z_MODE_CONSTANT if self.manual_z_const.isChecked() else Z_MODE_DEM
+        dam.z_constant_m = dam.top_of_dam_m if dam.z_mode == Z_MODE_CONSTANT else None
+        self._persist_manual_dams()
+        self._manual_block = True
+        row = self.manual_list.currentRow()
+        if 0 <= row < self.manual_list.count():
+            self.manual_list.item(row).setText(dam.name or "(unnamed)")
+        self._manual_block = False
+
+    def _persist_manual_dams(self) -> None:
+        if self.project is None:
+            return
+        save_manual_dams(self.project, self._manual_dams)
+        show_manual_dams(QgsProject.instance(), self.project)
+
+    def _manual_add(self) -> None:
+        if self.project is None:
+            QMessageBox.warning(self, "Manual dam", "Open a project first.")
+            return
+        base = "Manual dam"
+        names = {d.name for d in self._manual_dams}
+        name = base
+        n = 2
+        while name in names:
+            name = f"{base} {n}"
+            n += 1
+        self._manual_dams.append(ManualDam(name=name))
+        self._persist_manual_dams()
+        self._refresh_manual_list()
+        self.manual_list.setCurrentRow(len(self._manual_dams) - 1)
+
+    def _manual_remove(self) -> None:
+        row = self.manual_list.currentRow()
+        if row < 0 or row >= len(self._manual_dams):
+            return
+        del self._manual_dams[row]
+        self._persist_manual_dams()
+        self._refresh_manual_list()
+
+    def _stop_digitize(self) -> None:
+        canvas = self.iface.mapCanvas()
+        if self._digitize_tool is not None:
+            try:
+                self._digitize_tool.digitized.disconnect()
+            except TypeError:
+                pass
+            if canvas.mapTool() is self._digitize_tool:
+                canvas.unsetMapTool(self._digitize_tool)
+            self._digitize_tool = None
+        if self._prev_map_tool is not None:
+            canvas.setMapTool(self._prev_map_tool)
+            self._prev_map_tool = None
+
+    def _start_digitize(self, kind: str) -> None:
+        dam = self._current_manual()
+        if dam is None:
+            QMessageBox.warning(self, "Manual dam", "Add or select a manual dam first.")
+            return
+        self._manual_fields_changed()
+        self._stop_digitize()
+        canvas = self.iface.mapCanvas()
+        self._prev_map_tool = canvas.mapTool()
+        if kind == "crest":
+            tool = DigitizeLineTool(canvas)
+            self.manual_status.setText("Click crest vertices; right-click or double-click to finish.")
+        else:
+            tool = DigitizePointTool(canvas)
+            label = "spill" if kind == "spill" else "return"
+            self.manual_status.setText(f"Click the {label} point on the map.")
+        tool.digitized.connect(lambda geom, k=kind: self._on_digitized(k, geom))
+        self._digitize_tool = tool
+        canvas.setMapTool(tool)
+
+    def _geometry_in_model_crs(self, geom: QgsGeometry) -> QgsGeometry:
+        """Copy of a canvas geometry in the model CRS. Same CRS is left unchanged."""
+        source = self.iface.mapCanvas().mapSettings().destinationCrs()
+        dest = QgsCoordinateReferenceSystem(f"EPSG:{self.project.epsg}")
+        cloned = QgsGeometry(geom)
+        if source == dest:
+            return cloned
+        cloned.transform(QgsCoordinateTransform(source, dest, QgsProject.instance()))
+        return cloned
+
+    def _on_digitized(self, kind: str, geom: QgsGeometry) -> None:
+        self._stop_digitize()
+        dam = self._current_manual()
+        if dam is None or geom is None or geom.isEmpty():
+            return
+        if self.project is not None and self.project.epsg:
+            try:
+                geom = self._geometry_in_model_crs(geom)
+            except Exception as exc:
+                QMessageBox.warning(
+                    self,
+                    "Manual dam",
+                    f"Could not store the digitized geometry in EPSG:{self.project.epsg}.\n{exc}",
+                )
+                return
+        if kind == "crest":
+            line = geom.asPolyline()
+            if len(line) < 2:
+                QMessageBox.warning(self, "Manual dam", "A crest needs at least two vertices.")
+                return
+            dam.crest_xy = [(float(p.x()), float(p.y())) for p in line]
+        else:
+            pt = geom.asPoint()
+            xy = (float(pt.x()), float(pt.y()))
+            if kind == "spill":
+                dam.spill_xy = xy
+            else:
+                dam.return_xy = xy
+        self._persist_manual_dams()
+        self._manual_selection_changed()
+        self.append(f"Manual dam '{dam.name}': {kind} updated.")
+
+    def _apply_crest_elevations(self) -> None:
+        dam = self._current_manual()
+        if self.project is None or dam is None:
+            return
+        self._manual_fields_changed()
+        if len(dam.crest_xy) < 2:
+            QMessageBox.warning(self, "Apply crest elevations", "Digitize a crest polyline first.")
+            return
+        if dam.z_mode == Z_MODE_CONSTANT and dam.z_constant_m is None:
+            QMessageBox.warning(self, "Apply crest elevations", "Set the constant crest elevation.")
+            return
+        spec = self.project.get_mesh(self.mesh_name()) if self.mesh_name() else None
+        if spec is None or getattr(spec, "status", "") != "built":
+            # Fall back to any built mesh
+            built = [m for m in self.project.meshes if m.status == "built"]
+            if not built:
+                QMessageBox.warning(
+                    self,
+                    "Apply crest elevations",
+                    "Build the ground surface mesh before applying crest elevations.",
+                )
+                return
+            spec = built[0]
+        try:
+            info = apply_crest_to_mesh(self.project, spec, dam)
+        except (OSError, ValueError, RuntimeError, TypeError) as exc:
+            QMessageBox.warning(self, "Apply crest elevations", str(exc))
+            self.append(str(exc))
+            return
+        text = (
+            f"{info['dam']}: raised {info['nodes']} node(s) from {info['dem']}; "
+            f"Z {info['z_min']:.3f}–{info['z_max']:.3f} m (snap {info['snap_m']:g} m). "
+            "Write MUT project to put these elevations into GroundElevation.list."
+        )
+        self.manual_status.setText(text)
+        self.append(text)
+
     def find_dams(self) -> None:
-        if self.dams_task is not None or self.project is None:
+        if self.dams_task is not None or self.project is None or self.dams_button is None:
             return
         release_dam_layers(QgsProject.instance(), self.project)
-        self.dams_task = DamsTask(self.project, refresh=self.dam_refresh.isChecked())
+        refresh = self.dam_refresh.isChecked() if self.dam_refresh is not None else False
+        self.dams_task = DamsTask(self.project, refresh=refresh)
         self.dams_task.message.connect(self.append)
         self.dams_task.progressChanged.connect(lambda pct: self.progress.setValue(int(pct)))
         self.dams_task.completed.connect(self.on_dams)
@@ -602,6 +1065,7 @@ class GroundMeshDialog(QDialog):
                 self.append(task.error or "Dam search failed.")
             return
         populate_dams(QgsProject.instance(), task.project)
+        show_manual_dams(QgsProject.instance(), task.project)
         bind_open_qgz(task.project)
         try:
             self.append(refresh_qgz(task.project))
@@ -625,4 +1089,5 @@ class GroundMeshDialog(QDialog):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.project.mesh_dir(spec))))
 
     def cleanup(self) -> None:
+        self._stop_digitize()
         self.cancel()

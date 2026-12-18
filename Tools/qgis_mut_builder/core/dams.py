@@ -941,8 +941,9 @@ def search_control_structures(
     refresh: bool = False,
     is_canceled: Callable[[], bool] = lambda: False,
     progress: Callable[[float], None] | None = None,
+    outline: Path | None = None,
 ) -> ControlSearchResult:
-    """Find dams and control structures inside the model boundary and write the inventory."""
+    """Find dams and control structures inside the model boundary, or inside ``outline``, and write the inventory."""
     from .boundary import contains_point
     from .raster import read_array
 
@@ -950,17 +951,24 @@ def search_control_structures(
         if progress is not None:
             progress(pct)
 
-    if not project.has_boundary:
-        raise ValueError("Find dams needs a model boundary polygon (watershed, rectangle, or vector file).")
-    boundary = Path(project.boundary_file) if project.boundary_file else None
-    if boundary is None or not boundary.is_file():
-        raise ValueError(f"Boundary file not found: '{project.boundary_file}'")
+    if outline is not None:
+        boundary = Path(outline)
+        place = "region of interest"
+        if not boundary.is_file():
+            raise ValueError(f"Outline file not found: '{outline}'")
+    else:
+        if not project.has_boundary:
+            raise ValueError("Find dams needs a model boundary polygon (watershed, rectangle, or vector file).")
+        boundary = Path(project.boundary_file) if project.boundary_file else None
+        place = "model boundary"
+        if boundary is None or not boundary.is_file():
+            raise ValueError(f"Boundary file not found: '{project.boundary_file}'")
     report(5)
     bbox = _boundary_bbox(boundary)
     candidates, warnings = query_structures(bbox, project.downloads_dir, refresh, log, is_canceled)
     report(40)
     inside = merge_structures(filter_inside(candidates, lambda lat, lon: contains_point(boundary, lat, lon)))
-    log(f"Control structures: {len(inside)} inside the model boundary ({len(candidates)} in the boundary extent)")
+    log(f"Control structures: {len(inside)} inside the {place} ({len(candidates)} in the outline extent)")
 
     lakes_path = project.surfaces_dir / "lakes.geojson"
     depth_path = project.surfaces_dir / "lake_depth.tif"

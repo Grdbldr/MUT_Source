@@ -39,7 +39,12 @@ from ..core.qgis_project import (
     streams_layer,
 )
 from ..core.settings_persist import merge_swf_refine
-from ..core.streams import SOURCE_LABELS
+from ..core.streams import (
+    SOURCE_LABELS,
+    min_length_tooltip,
+    project_boundary_area_km2,
+    resolve_min_length_km,
+)
 from ..core.swf_refine import swf_mesh_dir, swf_mesh_ready
 from .focus_dialog import FocusAreaDialog
 from .settings_ui import remember_name, select_combo_name
@@ -171,8 +176,8 @@ class SwfMeshDialog(QDialog):
             "1 = the main river only; 2 = also tributaries; 3 = also their tributaries; ..."
         )
         form.addRow("Levels", self.stream_levels)
-        self.stream_min_length = _spin(0, 1000, 5, 1, " km", 1)
-        self.stream_min_length.setToolTip("Streams shorter than this inside the boundary are left out")
+        self.stream_min_length = _spin(0, 1000, 5, 1, " km", 0.1)
+        self.stream_min_length.setToolTip(min_length_tooltip(None))
         form.addRow("Minimum stream length", self.stream_min_length)
         self.stream_cell = _spin(1, 100000, 200, 0, " m", 50)
         self.stream_cell.setToolTip("Target SWF element size along ranked streams (default 200 m)")
@@ -257,16 +262,21 @@ class SwfMeshDialog(QDialog):
             dem_threshold_km2=self.dem_threshold.value(),
         )
 
+    def _apply_min_length(self, stored: float | None) -> None:
+        area = project_boundary_area_km2(self.project) if self.project is not None else None
+        self.stream_min_length.setToolTip(min_length_tooltip(area))
+        self.stream_min_length.setValue(resolve_min_length_km(stored, area))
+
     def set_stream_options(self, opts: StreamOptions | None, stream_mode: str = "mapped") -> None:
         if stream_mode == "embedded":
             self.mode_embedded.setChecked(True)
         else:
             self.mode_mapped.setChecked(True)
+        self._apply_min_length(None if opts is None else opts.min_length_km)
         if opts is None:
             return
         self.stream_source.setCurrentIndex(max(0, self.stream_source.findData(opts.source)))
         self.stream_levels.setValue(opts.levels)
-        self.stream_min_length.setValue(opts.min_length_km)
         self.main_river.setText(opts.main_river)
         self.include_canals.setChecked(opts.include_canals)
         self.dem_threshold.setValue(opts.dem_threshold_km2)
@@ -358,6 +368,8 @@ class SwfMeshDialog(QDialog):
                 box.blockSignals(True)
                 box.setValue(value)
                 box.blockSignals(False)
+        else:
+            self._apply_min_length(None)
         self.refresh_summary()
 
     def persist_settings(self) -> None:

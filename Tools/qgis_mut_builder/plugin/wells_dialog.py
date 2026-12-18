@@ -62,7 +62,10 @@ class WellsDialog(QDialog):
             )
         intro = QLabel(intro_text)
         intro.setWordWrap(True)
+        self.intro = intro
         layout.addWidget(intro)
+        if embedded:
+            intro.hide()
 
         form = QFormLayout()
         self.file_form = form
@@ -114,7 +117,9 @@ class WellsDialog(QDialog):
         layout.addLayout(buttons)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        layout.addWidget(self.log, 1)
+        if embedded:
+            self.log.setMaximumHeight(48)
+        layout.addWidget(self.log, 0 if embedded else 1)
         self.top_mode.currentIndexChanged.connect(self.update_fields)
         if embedded:
             self._hide_file_row()

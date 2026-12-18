@@ -567,7 +567,7 @@ def write_report(project, result, regional: Grid) -> Path:
             "(errors of tens of metres are common) and should be replaced with a surface built from local boreholes, "
             "well logs or geophysics when they become available."
         )
-    if project.boundary_mode == "watershed" and "Global Watersheds" in project.boundary_source:
+    if project.boundary_mode in ("watershed", "drains") and "Global Watersheds" in project.boundary_source:
         lines.append(
             "- The watershed boundary was delineated automatically from MERIT-Hydro (~90 m). Automated delineation "
             "can follow the wrong channel near confluences and in flat terrain: check the outline against the rivers."

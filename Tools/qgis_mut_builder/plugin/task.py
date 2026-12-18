@@ -10,6 +10,7 @@ from qgis.PyQt.QtCore import pyqtSignal
 
 from ..core.cln_export import export_cln
 from ..core.dams import search_control_structures
+from ..core.flows import inventory_area_gauges, list_area_stations
 from ..core.focus import build_focus
 from ..core.geo import GridTooLargeError
 from ..core.ground_mesh import build_ground_surface_mesh
@@ -40,15 +41,60 @@ class _CancelableTask(QgsTask):
         return self._cancel_event.is_set() or self.isCanceled()
 
 
+class AreaGaugeListTask(_CancelableTask):
+    """List gauging stations in the rough area and write their locations."""
+
+    message = pyqtSignal(str)
+    completed = pyqtSignal(bool)
+
+    def __init__(self, project, refresh: bool = False) -> None:
+        super().__init__(f"MUT gauges: {project.name}")
+        self.project = project
+        self.refresh = refresh
+        self.count = 0
+        self.error = ""
+
+    def run(self) -> bool:
+        try:
+            stations = list_area_stations(self.project, self.message.emit, self.refresh, self.stop_requested)
+            inventory_area_gauges(
+                self.project,
+                stations,
+                download_daily=False,
+                log=self.message.emit,
+                refresh=self.refresh,
+                is_canceled=self.stop_requested,
+            )
+            self.count = len(stations)
+            return True
+        except InterruptedError:
+            self.error = "Run canceled."
+        except Exception:  # noqa: BLE001
+            self.error = traceback.format_exc()
+        return False
+
+    def finished(self, ok: bool) -> None:
+        self.completed.emit(ok)
+
+
 class PipelineTask(_CancelableTask):
     message = pyqtSignal(str)
     completed = pyqtSignal(bool)
 
-    def __init__(self, project, api_keys: dict, refresh: bool = False) -> None:
+    def __init__(
+        self,
+        project,
+        api_keys: dict,
+        refresh: bool = False,
+        area_discharge: bool = False,
+        component: str = "everything",
+    ) -> None:
         super().__init__(f"MUT Model Builder: {project.name}")
         self.project = project
         self.api_keys = api_keys
         self.refresh = refresh
+        self.area_discharge = area_discharge
+        self.component = component
         self.result = None
         self.error = ""
 
@@ -61,6 +107,8 @@ class PipelineTask(_CancelableTask):
                 progress=self.setProgress,
                 is_canceled=self.stop_requested,
                 refresh=self.refresh,
+                area_discharge=self.area_discharge,
+                component=self.component,
             )
             return True
         except InterruptedError:

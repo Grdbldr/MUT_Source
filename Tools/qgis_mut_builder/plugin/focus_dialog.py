@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from osgeo import ogr
@@ -54,11 +55,33 @@ from .task import FocusTask
 from .wizard import SETTINGS, _spin, confirm_grid_size
 
 WGS84 = QgsCoordinateReferenceSystem("EPSG:4326")
+_FOCUS_AREA_NAME = re.compile(r"^Focus area (\d+)$")
 DELINEATION_LABELS = {
     "regional_dem": "Local watershed from the regional ground surface (GRASS)",
     "global_watersheds": "Local watershed from Global Watersheds (MERIT-Hydro, online)",
     "none": "Feature outline only (no watershed)",
 }
+
+
+def next_focus_area_name(existing: list[str], *, after: int | None = None) -> str:
+    """Next free ``Focus area N``.
+
+    With ``after`` omitted, N is the lowest free number from 1 (a blank name field).
+    With ``after`` set, N is the lowest free number greater than ``after`` (after a save).
+    A taken number is an existing name that is exactly ``Focus area `` plus an integer
+    (``Focus area 02`` counts as 2). Other names are left unchanged.
+    """
+    used: set[int] = set()
+    for name in existing:
+        match = _FOCUS_AREA_NAME.match(name.strip())
+        if match:
+            used.add(int(match.group(1)))
+    number = 1 if after is None else after + 1
+    if number < 1:
+        number = 1
+    while number in used:
+        number += 1
+    return f"Focus area {number}"
 
 
 def qgs_geometry(geojson: dict) -> QgsGeometry:
@@ -162,7 +185,10 @@ class FocusAreaDialog(QDialog):
             "<b>Accept extent</b>, then <b>Download 1 m DEM</b>. The regional surfaces are not changed."
         )
         intro.setWordWrap(True)
+        self.intro = intro
         layout.addWidget(intro)
+        if embedded:
+            intro.hide()
 
         form = QFormLayout()
         self.file_form = form
@@ -229,10 +255,22 @@ class FocusAreaDialog(QDialog):
         self.report_button = QPushButton("Open report")
         self.report_button.clicked.connect(self.open_report)
         self.refresh = QCheckBox("Ignore cached downloads")
-        for w in (self.accept_button, self.download_button, self.cancel_button, self.report_button, self.refresh):
-            row.addWidget(w)
-        row.addStretch()
-        self.lakes = QCheckBox("Correct lakes with bathymetry (measured surveys where available, otherwise estimated)")
+        if embedded:
+            for widget in (self.accept_button, self.download_button, self.cancel_button):
+                row.addWidget(widget)
+            row.addStretch()
+            extra = QHBoxLayout()
+            extra.addWidget(self.report_button)
+            extra.addWidget(self.refresh)
+            extra.addStretch()
+            layout.addLayout(extra)
+        else:
+            for widget in (self.accept_button, self.download_button, self.cancel_button, self.report_button, self.refresh):
+                row.addWidget(widget)
+            row.addStretch()
+        self.lakes = QCheckBox(
+            "Correct lakes with bathymetry" if embedded else "Correct lakes with bathymetry (measured surveys where available, otherwise estimated)"
+        )
         self.lakes.setChecked(True)
         self.lakes.setToolTip(
             "Lidar DEMs show lakes as a flat water surface. When checked, lakes are lowered to a lake bottom and the "
@@ -243,8 +281,10 @@ class FocusAreaDialog(QDialog):
         self.progress = QProgressBar()
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        if embedded:
+            self.log.setMaximumHeight(48)
         layout.addWidget(self.progress)
-        layout.addWidget(self.log, 1)
+        layout.addWidget(self.log, 0 if embedded else 1)
         self.fit_stack(self.stack.currentIndex())
 
         self.region_band = self._band(QColor(26, 150, 65), 2)
@@ -268,6 +308,7 @@ class FocusAreaDialog(QDialog):
         )
         if start and Path(start).is_file():
             self.yaml.setFilePath(str(start))
+        self._ensure_default_focus_name()
         self.update_buttons()
 
     def _hide_file_row(self) -> None:
@@ -368,12 +409,58 @@ class FocusAreaDialog(QDialog):
     def focus_name(self) -> str:
         return self.name.currentText().strip()
 
+    def _focus_area_names(self) -> list[str]:
+        if self.project is None:
+            return []
+        return [focus.name for focus in self.project.focus_areas]
+
+    def _set_name_text(self, name: str) -> None:
+        """Show ``name`` without treating it as a user edit (no ``name_changed``)."""
+        self.name.blockSignals(True)
+        index = self.name.findText(name)
+        if index >= 0:
+            self.name.setCurrentIndex(index)
+        else:
+            # Drop any selected saved name so choosing it again from the list still fires.
+            self.name.setCurrentIndex(-1)
+            self.name.setEditText(name)
+        self.name.blockSignals(False)
+
+    def _ensure_default_focus_name(self) -> None:
+        """Fill the lowest free ``Focus area N`` when the name field is blank."""
+        if self.focus_name():
+            return
+        self._set_name_text(next_focus_area_name(self._focus_area_names()))
+
+    def _advance_focus_name(self) -> None:
+        """Offer the next free ``Focus area N`` for a new outline.
+
+        Download 1 m DEM uses the name still on the form, so this does not run
+        from Accept extent. It runs when a new outline replaces one whose
+        ``Focus area N`` name is already saved.
+        """
+        match = _FOCUS_AREA_NAME.match(self.focus_name())
+        after = int(match.group(1)) if match else None
+        self._set_name_text(next_focus_area_name(self._focus_area_names(), after=after))
+        self.saved = False
+
+    def _bump_saved_numbered_name(self) -> None:
+        """Move off a saved ``Focus area N`` before a new outline replaces it."""
+        name = self.focus_name()
+        if self.project is None or not _FOCUS_AREA_NAME.match(name):
+            return
+        if self.project.get_focus(name) is None:
+            return
+        self._advance_focus_name()
+
     def load_project(self, path: str) -> None:
         self.project = None
         self.pending = None
+        self.saved = False
         self.name.blockSignals(True)
         self.name.clear()
         self.name.blockSignals(False)
+        self._ensure_default_focus_name()
         self.region_band.reset(Qgis.GeometryType.Polygon)
         if not path or not Path(path).is_file():
             self.summary.setText("Open a regional project file.")
@@ -387,8 +474,8 @@ class FocusAreaDialog(QDialog):
             return
         if not (project.surfaces_dir / "ground_top.tif").exists():
             self.summary.setText(
-                f"{project.name}: the regional ground surface has not been built yet. "
-                "Build it under Groundwater Flow, Defining the Top Elevation."
+                f"{project.name}: the regional ground surface has not been downloaded yet. "
+                "Download it on Conceptual Model."
             )
             self.update_buttons()
             return
@@ -411,6 +498,7 @@ class FocusAreaDialog(QDialog):
         if chosen:
             self.name_changed(chosen)
         else:
+            self._ensure_default_focus_name()
             self.show_preview()
 
     def set_method_from_mode(self, mode: str) -> None:
@@ -423,7 +511,11 @@ class FocusAreaDialog(QDialog):
 
     def name_changed(self, name: str) -> None:
         name = name.strip()
-        if name:
+        if not name:
+            # Filling a cleared field must not replace the last remembered focus name.
+            self._ensure_default_focus_name()
+            name = self.focus_name()
+        else:
             remember_name("focus_last", name)
         focus = self.project.get_focus(name) if self.project and name else None
         if focus is None:
@@ -488,6 +580,7 @@ class FocusAreaDialog(QDialog):
         self.show_preview()
 
     def set_pending(self, geometry: dict, mode: str, source: str, **extra) -> None:
+        self._bump_saved_numbered_name()
         self.pending = {
             "geometry": geometry,
             "mode": mode,
@@ -747,10 +840,11 @@ class FocusAreaDialog(QDialog):
         if self.name.findText(focus.name) < 0:
             self.name.blockSignals(True)
             self.name.addItem(focus.name)
-            self.name.setEditText(focus.name)
             self.name.blockSignals(False)
-        self.saved = True
         self.append(f"Focus area '{focus.name}' saved: {focus.boundary_file}")
+        # Stay on this name so Download 1 m DEM still targets the focus just saved.
+        # The next Focus area N is offered when a new outline is started.
+        self.saved = True
         self.show_preview()
 
     def download(self) -> None:

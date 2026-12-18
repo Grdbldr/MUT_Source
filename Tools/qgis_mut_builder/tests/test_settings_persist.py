@@ -320,6 +320,52 @@ class ProjectYamlRoundTrip(unittest.TestCase):
         model = ModelSpec(name="Regional", mesh="Regional")
         self.assertEqual(model.climate, "gauge")
         self.assertEqual(model.recharge_mm_per_yr, 0.0)
+        self.assertEqual(model.initial_heads, "surface")
+
+    def test_saved_initial_heads_kept_when_key_present(self):
+        """A missing initial_heads key uses surface; an explicit stored choice is kept."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            loaded = Project.from_dict(
+                {
+                    "name": "Demo",
+                    "lat": 43.5,
+                    "lon": -80.5,
+                    "output_folder": str(folder),
+                    "models": [
+                        {"name": "Kept", "mesh": "Regional", "initial_heads": "hydro"},
+                        {"name": "Unset", "mesh": "Regional"},
+                    ],
+                }
+            )
+            kept = loaded.get_model("Kept")
+            unset = loaded.get_model("Unset")
+            self.assertIsNotNone(kept)
+            self.assertIsNotNone(unset)
+            self.assertEqual(kept.initial_heads, "hydro")
+            self.assertEqual(unset.initial_heads, "surface")
+            again = Project.load(loaded.save())
+            self.assertEqual(again.get_model("Kept").initial_heads, "hydro")
+            self.assertEqual(again.get_model("Unset").initial_heads, "surface")
+
+    def test_headless_build_defaults_initial_heads_to_surface(self):
+        from run_headless import parse_args
+
+        omitted = parse_args(["build", "project.yaml", "--mesh", "Regional", "--name", "Regional"])
+        self.assertEqual(omitted.initial_heads, "surface")
+        chosen = parse_args(
+            [
+                "build",
+                "project.yaml",
+                "--mesh",
+                "Regional",
+                "--name",
+                "Regional",
+                "--initial-heads",
+                "hydro",
+            ]
+        )
+        self.assertEqual(chosen.initial_heads, "hydro")
 
     def test_units_default_and_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -400,6 +446,70 @@ class ProjectYamlRoundTrip(unittest.TestCase):
             self.assertEqual(len(rebuilt.meshes), 1)
             self.assertEqual(rebuilt.meshes[0].target_element_size_m, 400.0)
             self.assertEqual(len(rebuilt.models), 1)
+
+    def test_stale_save_keeps_records_from_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _sample_project(folder).save()
+            stale = Project(
+                name="Demo",
+                lat=43.5,
+                lon=-80.5,
+                output_folder=str(folder),
+                description="stale",
+                focus_areas=[FocusArea(name="Lakes", mode="rectangle", status="built")],
+            )
+            stale.save()
+            loaded = Project.load(folder / "project.yaml")
+            self.assertIsNotNone(loaded.get_mesh("Regional"))
+            self.assertIsNotNone(loaded.get_model("Regional"))
+            self.assertIsNotNone(loaded.get_focus("Luther"))
+            self.assertIsNotNone(loaded.get_focus("Lakes"))
+
+    def test_load_adopts_built_mesh_for_gauge_recharge(self):
+        import json
+        from dataclasses import asdict
+
+        from core.mut_build import gauge_uniform_recharge
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            Project(name="Demo", lat=43.5, lon=-80.5, output_folder=str(folder)).save()
+            spec = MeshSpec(name="Regional", status="built", stream_mode="embedded")
+            mesh_dir = folder / "2_mesh" / spec.slug
+            mesh_dir.mkdir(parents=True)
+            (mesh_dir / f"{spec.slug}.grd").write_text("", encoding="utf-8")
+            summary = {
+                "mesh": asdict(spec),
+                "stats": {"final": {"area_m2": {"total": 86400.0}}},
+            }
+            (mesh_dir / "mesh.json").write_text(json.dumps(summary), encoding="utf-8")
+            flows = folder / "1_data" / "flows"
+            flows.mkdir(parents=True)
+            (flows / "flows.json").write_text(
+                json.dumps({
+                    "gauges": [{
+                        "agency": "eccc",
+                        "station_id": "02GA024",
+                        "station_name": "LAUREL CREEK AT WATERLOO",
+                        "lta": {"mean_m3s": 1.0},
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            loaded = Project.load(folder / "project.yaml")
+            self.assertEqual([mesh.name for mesh in loaded.meshes], ["Regional"])
+            info = gauge_uniform_recharge(loaded, loaded.get_mesh("Regional"))
+            self.assertIsNotNone(info)
+            self.assertEqual(info["gauge"]["station_id"], "02GA024")
+            self.assertAlmostEqual(info["q_m3s"], 1.0)
+            self.assertAlmostEqual(info["area_m2"], 86400.0)
+            self.assertAlmostEqual(info["rate_m_per_d"], 1.0)
+
+            stale = Project(name="Demo", lat=43.5, lon=-80.5, output_folder=str(folder))
+            stale.save()
+            rewritten = Project.load(folder / "project.yaml")
+            self.assertIsNotNone(rewritten.get_mesh("Regional"))
 
 
 if __name__ == "__main__":

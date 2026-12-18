@@ -1,14 +1,16 @@
 """SWF drain-return (DRT) flow control structures for recognized dams.
 
-Writes ``SWF_FlowControlStructures.instructions`` for MUT ``swf drain return``:
-upstream = deepest bathymetry cell of the dam's lake; downstream = first stream
-vertex outside that lake; crest = the inventory control stage when present, else
-published target then DEM lake level. The crest is that operating stage, not the invert.
+Writes ``SWF_FlowControlStructures.instructions`` for MUT ``swf drain return``.
+The sink is the single mesh node inside the dam's lake that is nearest the
+control structure and whose ground elevation is below the winter operating level.
+That winter level is the drain elevation for the spin-up. The recipient is the
+digitized return point, or the first ranked-stream vertex outside the lake.
 """
 
 from __future__ import annotations
 
 import json
+from calendar import monthrange
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -20,7 +22,7 @@ if TYPE_CHECKING:
     from .streams import StreamPath
 
 INSTRUCTIONS_NAME = "SWF_FlowControlStructures.instructions"
-DEFAULT_CONDUCTANCE = 1.0e3
+DEFAULT_CONDUCTANCE = 1.0e6
 RFPROP = 1.0
 # Stream vertex must clear this lake buffer (m) to count as downstream of the dam
 LAKE_EXIT_BUFFER_M = 25.0
@@ -43,6 +45,84 @@ class FlowControlStructure:
     invert_m: float | None = None
     invert_source: str = ""
     crest_xy: tuple[tuple[float, float], ...] = ()
+    summer_level_m: float | None = None
+    winter_from: str = ""
+    winter_to: str = ""
+    summer_from: str = ""
+    summer_to: str = ""
+
+
+def seasonal_dam_status(structure: FlowControlStructure) -> str:
+    """``seasonal`` when both levels and both date windows are set.
+
+    ``incomplete`` means both levels are set but a date window is missing.
+    Anything else stays at the single drain elevation.
+    """
+    from .manual_dams import normalize_mmdd
+
+    summer = structure.summer_level_m
+    has_summer = summer is not None and np.isfinite(float(summer))
+    has_winter = structure.crest_source == "winter_level_m" and np.isfinite(structure.crest_m)
+    dates = [
+        normalize_mmdd(structure.winter_from),
+        normalize_mmdd(structure.winter_to),
+        normalize_mmdd(structure.summer_from),
+        normalize_mmdd(structure.summer_to),
+    ]
+    if has_winter and has_summer and all(dates):
+        return "seasonal"
+    if has_winter and has_summer:
+        return "incomplete"
+    return "constant"
+
+
+def _md(text: str) -> tuple[int, int]:
+    month, day = text.split("-", 1)
+    return int(month), int(day)
+
+
+def _in_window(month: int, day: int, start: tuple[int, int], end: tuple[int, int]) -> bool:
+    """Inclusive month-day window. A start after the end wraps across the new year."""
+    key = (month, day)
+    if start <= end:
+        return start <= key <= end
+    return key >= start or key <= end
+
+
+def season_drain_elevation(
+    year: int,
+    month: int,
+    winter_m: float,
+    summer_m: float,
+    winter_from: str,
+    winter_to: str,
+    summer_from: str,
+    summer_to: str,
+) -> tuple[float, str]:
+    """Elevation for one calendar month, and why it was chosen.
+
+    The season with more days in the month wins. A tie, or a month outside
+    both windows, uses the winter level (``tie`` or ``outside``).
+    """
+    from .manual_dams import normalize_mmdd
+
+    dates = [normalize_mmdd(item) for item in (winter_from, winter_to, summer_from, summer_to)]
+    if not all(dates):
+        return float(winter_m), "incomplete"
+    w0, w1, s0, s1 = (_md(item) for item in dates)
+    n_days = monthrange(int(year), int(month))[1]
+    summer_days = 0
+    winter_days = 0
+    for day in range(1, n_days + 1):
+        if _in_window(month, day, s0, s1):
+            summer_days += 1
+        if _in_window(month, day, w0, w1):
+            winter_days += 1
+    if summer_days > winter_days:
+        return float(summer_m), "summer"
+    if summer_days == 0 and winter_days == 0:
+        return float(winter_m), "outside"
+    return float(winter_m), "winter"
 
 
 def _finite(value) -> float | None:
@@ -166,29 +246,43 @@ def load_matched_dams(sources_json: Path, inventory: Path | None = None) -> list
     return _matched(dams)
 
 
+def _fmt_conductance(value: float) -> str:
+    number = float(value)
+    if number.is_integer():
+        return f"{number:.0f}"
+    return f"{number:.6g}"
+
+
 def instructions_text(structures: list[FlowControlStructure]) -> str:
     lines = [
         "! SWF flow control structures (DRT drain return at recognized dams)",
-        f"! {len(structures)} dam(s); conductance={DEFAULT_CONDUCTANCE:g}; RFPROP={RFPROP:g}",
+        f"! {len(structures)} dam(s); conductance={_fmt_conductance(DEFAULT_CONDUCTANCE)}; RFPROP={RFPROP:g}",
         "active domain",
         "swf",
     ]
     for s in structures:
         note = f"! Dam: {s.dam_name}  lake={s.lake_name}  crest={s.crest_m:.3f}  ({s.crest_source})"
+        if s.summer_level_m is not None and np.isfinite(s.summer_level_m):
+            note += f"  summer={s.summer_level_m:.3f}"
+        if s.winter_from or s.winter_to:
+            note += f"  winter_dates={s.winter_from or '?'}..{s.winter_to or '?'}"
+        if s.summer_from or s.summer_to:
+            note += f"  summer_dates={s.summer_from or '?'}..{s.summer_to or '?'}"
         if s.invert_m is not None and np.isfinite(s.invert_m):
             origin = f" ({s.invert_source})" if s.invert_source else ""
             note += f"  invert={s.invert_m:.3f}{origin}"
-        choose = list(s.crest_xy) if s.crest_xy else [(s.x_up, s.y_up)]
-        lines += [note, "clear chosen cells"]
-        for x_up, y_up in choose:
-            lines += [
-                "choose cell at xyz",
-                f"  {x_up:.6f} {y_up:.6f} {s.z_up:.6f}",
-            ]
         lines += [
+            note,
+            "clear chosen cells",
+            "choose cell at xyz",
+            f"  {s.x_up:.6f} {s.y_up:.6f} {s.z_up:.6f}",
+        ]
+        lines += [
+            "drain return name",
+            f"  {s.dam_name}",
             "swf drain return",
             f"  {s.crest_m:.6f}",
-            f"  {s.conductance:.6g}",
+            f"  {_fmt_conductance(s.conductance)}",
             f"  {s.x_down:.6f} {s.y_down:.6f} {s.z_down:.6f}",
             f"  {s.rfprop:.6g}",
         ]
@@ -338,6 +432,127 @@ def _downstream_outside_lake(
     return None
 
 
+def winter_operating_level(dam: dict) -> tuple[float, str] | None:
+    """Winter pool used as the spin-up drain elevation.
+
+    Manual ``winter_level_m`` wins. Otherwise the median of the December,
+    January, and February monthly medians on the control structure.
+    """
+    winter = _finite(dam.get("winter_level_m"))
+    if winter is not None:
+        return winter, "winter_level_m"
+    levels = dam.get("levels")
+    if isinstance(levels, str):
+        levels = _json_field(levels)
+    if not isinstance(levels, dict):
+        return None
+    monthly = levels.get("monthly_median_m") or {}
+    if not isinstance(monthly, dict):
+        return None
+    vals: list[float] = []
+    for month in ("12", "1", "2"):
+        raw = monthly.get(month)
+        if raw is None:
+            raw = monthly.get(int(month))
+        val = _finite(raw)
+        if val is not None:
+            vals.append(val)
+    if not vals:
+        return None
+    return float(np.median(vals)), "winter_monthly_median"
+
+
+def _merge_manual_dams(inventory: list[dict], manual: list[dict]) -> list[dict]:
+    """Copy a manual winter level onto the matching inventory dam.
+
+    A manual dam that matches an inventory name is not written again.
+    """
+    used: set[int] = set()
+    merged: list[dict] = []
+    for dam in inventory:
+        row = dict(dam)
+        for i, man in enumerate(manual):
+            if i in used:
+                continue
+            if not _same_name(str(man.get("name") or ""), str(row.get("name") or "")):
+                continue
+            used.add(i)
+            winter = _finite(man.get("winter_level_m"))
+            if winter is not None:
+                row["winter_level_m"] = winter
+            summer = _finite(man.get("summer_level_m"))
+            if summer is not None:
+                row["summer_level_m"] = summer
+            for key in ("winter_from", "winter_to", "summer_from", "summer_to"):
+                text = str(man.get(key) or "").strip()
+                if text:
+                    row[key] = text
+            cond = _finite(man.get("conductance"))
+            if cond is not None and cond > 0:
+                row["conductance"] = cond
+            break
+        merged.append(row)
+    for i, man in enumerate(manual):
+        if i not in used:
+            merged.append(dict(man))
+    return merged
+
+
+def _control_structure_xy(dam: dict, to_grid) -> tuple[float, float] | None:
+    """Control-structure point in the model CRS, or the crest midpoint."""
+    lon = _finite(dam.get("lon"))
+    lat = _finite(dam.get("lat"))
+    if lon is not None and lat is not None and to_grid is not None:
+        from osgeo import ogr
+
+        pt = ogr.Geometry(ogr.wkbPoint)
+        pt.AddPoint(lon, lat)
+        pt.Transform(to_grid)
+        return float(pt.GetX()), float(pt.GetY())
+    x = _finite(dam.get("x"))
+    y = _finite(dam.get("y"))
+    if x is not None and y is not None:
+        return x, y
+    return None
+
+
+def nearest_lake_node(
+    xy,
+    z,
+    lake_geom,
+    structure_xy: tuple[float, float],
+    stage_m: float,
+) -> tuple[float, float, float] | None:
+    """Mesh node inside the lake, below ``stage_m``, nearest the control structure.
+
+    Distance is horizontal. Returns ``(x, y, z)`` or None.
+    """
+    from osgeo import ogr
+
+    if xy is None or z is None or lake_geom is None:
+        return None
+    coords = np.asarray(xy, dtype=float)
+    elev = np.asarray(z, dtype=float).reshape(-1)
+    if coords.ndim != 2 or coords.shape[0] != elev.shape[0] or coords.shape[1] < 2:
+        return None
+    below = np.flatnonzero(np.isfinite(elev) & (elev < float(stage_m)))
+    if len(below) == 0:
+        return None
+    keep: list[int] = []
+    for i in below:
+        pt = ogr.Geometry(ogr.wkbPoint)
+        pt.AddPoint(float(coords[i, 0]), float(coords[i, 1]))
+        if bool(lake_geom.Contains(pt) or lake_geom.Intersects(pt)):
+            keep.append(int(i))
+    if not keep:
+        return None
+    chosen = np.asarray(keep, dtype=int)
+    sx, sy = structure_xy
+    d2 = (coords[chosen, 0] - sx) ** 2 + (coords[chosen, 1] - sy) ** 2
+    i = int(chosen[int(np.argmin(d2))])
+    return float(coords[i, 0]), float(coords[i, 1]), float(elev[i])
+
+
 def find_flow_control_structures(
     project: Project,
     spec: MeshSpec,
@@ -345,27 +560,39 @@ def find_flow_control_structures(
     sources_json: Path | None = None,
     lakes_path: Path | None = None,
     depth_path: Path | None = None,
+    xy=None,
+    z_ground=None,
 ) -> tuple[list[FlowControlStructure], list[str]]:
-    """Build DRT dam structures for matched dams; returns ``(structures, warnings)``."""
-    from .bathymetry import _label_lakes
+    """Build DRT dam structures for matched dams; returns ``(structures, warnings)``.
+
+    ``xy`` and ``z_ground`` are the SWF mesh nodes (the shared ground mesh when
+    SWF uses that mesh). The drain elevation is the winter operating level.
+    """
     from .cln_export import load_stream_paths
-    from .lake_obs import deepest_cell, grid_from_geotiff
-    from .raster import read_array
+    from .manual_dams import manual_dams_for_flow_control
 
     warnings: list[str] = []
     sources_json = sources_json or (project.surfaces_dir / "sources.json")
     lakes_path = lakes_path or (project.surfaces_dir / "lakes.geojson")
-    depth_path = depth_path or (project.surfaces_dir / "lake_depth.tif")
+    # depth_path is kept for callers. The sink is a mesh node, not a bathymetry cell.
+    _ = depth_path
 
-    dams = load_matched_dams(sources_json)
+    inventory = load_matched_dams(sources_json)
+    manual = manual_dams_for_flow_control(project)
+    dams = _merge_manual_dams(inventory, manual)
     if not dams:
-        warnings.append("Flow control structures: no matched dams in the control-structure inventory or sources.json")
+        warnings.append(
+            "Flow control structures: no matched inventory dams or manual dams with a control stage"
+        )
         return [], warnings
+
+    if xy is None or z_ground is None:
+        warnings.append("Flow control structures skipped: mesh nodes are required to place the drain cell")
+        return [], warnings
+
+    need_streams = any(not (d.get("return_xy") and len(d.get("return_xy")) >= 2) for d in dams)
     if not lakes_path.is_file():
         warnings.append(f"Flow control structures skipped: missing {lakes_path.name}")
-        return [], warnings
-    if not depth_path.is_file():
-        warnings.append(f"Flow control structures skipped: missing {depth_path.name}")
         return [], warnings
 
     try:
@@ -373,90 +600,91 @@ def find_flow_control_structures(
     except (FileNotFoundError, ValueError, OSError) as exc:
         warnings.append(f"Flow control structures skipped: {exc}")
         return [], warnings
-    if not paths:
+    if not paths and need_streams:
         warnings.append("Flow control structures skipped: no ranked stream paths")
         return [], warnings
 
-    epsg = project.epsg
-    grid = grid_from_geotiff(depth_path, epsg=epsg)
-    lakes = _load_lakes_by_key(lakes_path, grid.epsg)
-    if not lakes:
-        warnings.append("Flow control structures: no corrected lakes with bathymetry")
-        return [], warnings
-
-    depth = read_array(depth_path)
-    if depth.shape != (grid.height, grid.width):
-        warnings.append(
-            f"Flow control structures skipped: depth shape {depth.shape} != grid "
-            f"({grid.height}, {grid.width})"
-        )
-        return [], warnings
-
-    # Label all lakes (including unnamed) so osm_id matches still get a deepest cell
-    labels = _label_lakes(lakes, grid)
-    to_grid = _transform_wgs84_to(grid.epsg)
-    from .swf_refine import load_dam_crests
-
-    crests = load_dam_crests(project, spec)
+    lakes = _load_lakes_by_key(lakes_path, project.epsg)
+    to_grid = _transform_wgs84_to(project.epsg)
 
     structures: list[FlowControlStructure] = []
     for dam in dams:
         name = str(dam.get("name") or "(unnamed dam)").strip() or "(unnamed dam)"
         crest = crest_elevation(dam)
-        if crest is None:
+        if crest is None and winter_operating_level(dam) is None:
             warnings.append(f"Flow control: skip {name} (no crest elevation)")
             continue
-        crest_m, crest_src = crest
-        hit_lake = _match_lake(dam, lakes)
-        if hit_lake is None:
-            warnings.append(f"Flow control: skip {name} (lake '{dam.get('lake')}' not in lakes.geojson)")
+        crest_m, crest_src = crest if crest is not None else (0.0, "")
+        ret = dam.get("return_xy")
+        winter = winter_operating_level(dam)
+        if winter is not None:
+            elev, elev_src = winter
+        else:
+            elev, elev_src = crest_m, crest_src
+        wl = elev
+        lake_geom = None
+        lake_label = str(dam.get("lake") or "").strip() or "(unnamed)"
+        hit_lake = _match_lake(dam, lakes) if lakes else None
+        if hit_lake is not None:
+            props, lake_geom = hit_lake
+            lake_label = str(props.get("name") or dam.get("lake") or "").strip() or "(unnamed)"
+            lake_wl = _finite(props.get("water_level_m"))
+            if lake_wl is not None:
+                wl = lake_wl
+        if lake_geom is None:
+            warnings.append(f"Flow control: skip {name} (lake not matched)")
             continue
-        props, lake_geom = hit_lake
-        lake_idx = lakes.index(hit_lake) + 1
-        mask = labels == lake_idx
-        wl = float(props["water_level_m"])
-        deep = deepest_cell(depth, mask, grid, wl)
-        if deep is None:
-            warnings.append(f"Flow control: skip {name} (no deepest cell in lake)")
+
+        structure_xy = _control_structure_xy(dam, to_grid)
+        if structure_xy is None:
+            warnings.append(f"Flow control: skip {name} (no control-structure location)")
             continue
-        x_up, y_up, _z_bot, _d = deep
-        z_up = wl
-
-        # Dam location in project CRS
-        from osgeo import ogr
-
-        pt = ogr.Geometry(ogr.wkbPoint)
-        pt.AddPoint(float(dam["lon"]), float(dam["lat"]))
-        pt.Transform(to_grid)
-        dam_xy = (pt.GetX(), pt.GetY())
-
-        down = _downstream_outside_lake(paths, dam_xy, lake_geom)
-        if down is None:
-            warnings.append(f"Flow control: skip {name} (no downstream stream node outside lake)")
+        node = nearest_lake_node(xy, z_ground, lake_geom, structure_xy, elev)
+        if node is None:
+            warnings.append(f"Flow control: skip {name} (no lake node below {elev:.3f} m)")
             continue
-        x_down, y_down = down
+        x_up, y_up, z_up = node
+
+        if ret is not None and len(ret) >= 2:
+            x_down, y_down = float(ret[0]), float(ret[1])
+        else:
+            if not paths:
+                warnings.append(f"Flow control: skip {name} (no downstream return and no ranked streams)")
+                continue
+            down = _downstream_outside_lake(paths, structure_xy, lake_geom)
+            if down is None:
+                warnings.append(f"Flow control: skip {name} (no downstream stream node outside lake)")
+                continue
+            x_down, y_down = down
+
         if (x_down - x_up) ** 2 + (y_down - y_up) ** 2 < 1.0:
             warnings.append(f"Flow control: skip {name} (upstream and downstream coincide)")
             continue
 
-        lake_label = str(props.get("name") or dam.get("lake") or "").strip() or "(unnamed)"
         invert = _finite(dam.get("invert_m"))
-        crest_pts = crests.get(name) or crests.get(name.casefold()) or []
+        cond = _finite(dam.get("conductance"))
+        if cond is None or cond <= 0:
+            cond = DEFAULT_CONDUCTANCE
         structures.append(
             FlowControlStructure(
                 dam_name=name,
                 lake_name=lake_label,
-                crest_m=crest_m,
-                crest_source=crest_src,
+                crest_m=elev,
+                crest_source=elev_src,
                 x_up=x_up,
                 y_up=y_up,
                 z_up=z_up,
                 x_down=x_down,
                 y_down=y_down,
                 z_down=wl,
+                conductance=cond,
                 invert_m=invert,
                 invert_source=str(dam.get("invert_source") or "") if invert is not None else "",
-                crest_xy=tuple((float(x), float(y)) for x, y in crest_pts),
+                summer_level_m=_finite(dam.get("summer_level_m")),
+                winter_from=str(dam.get("winter_from") or "").strip(),
+                winter_to=str(dam.get("winter_to") or "").strip(),
+                summer_from=str(dam.get("summer_from") or "").strip(),
+                summer_to=str(dam.get("summer_to") or "").strip(),
             )
         )
 

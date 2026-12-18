@@ -24,11 +24,13 @@ if "osgeo" not in sys.modules:
     sys.modules["osgeo.gdal"] = osgeo.gdal
 
 from core.flow_control import FlowControlStructure, instructions_text
-from core.mesh import Mesh
+from core.mesh import SOURCES, Mesh
 from core.mut_build import _swf_block
 from core.project import MeshSpec, Project
 from core.swf_refine import (
+    _boundary_vertex_mask,
     _collect_swf_features,
+    _feature_node_masks,
     _spacing_from_rings,
     _triangle_min_angles,
     grade_rings,
@@ -653,6 +655,79 @@ class SwfRefineTests(unittest.TestCase):
         self.assertTrue(any(closed for _c, closed in features))
         self.assertFalse(any(not closed for _c, closed in features))
 
+    def test_manual_crest_mask_is_not_a_stream(self):
+        crest = np.array([[0.0, 0.0], [10.0, 0.0]])
+        stream = np.array([[0.0, 20.0], [10.0, 20.0]])
+        xy = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 20.0], [10.0, 20.0], [5.0, 10.0]])
+        _shore, stream_m, dam = _feature_node_masks(xy, [(crest, False), (stream, False)], [crest])
+        self.assertTrue(bool(dam[0] and dam[1]))
+        self.assertFalse(bool(dam[2] or dam[3] or dam[4]))
+        self.assertTrue(bool(stream_m[2] and stream_m[3]))
+        self.assertFalse(bool(stream_m[0] or stream_m[1]))
+
+    def test_lake_shore_nodes_are_not_fixed(self):
+        """Nodes generated on the lake shore stay put and are not marked fixed."""
+        mesh = _grid(200.0, 2000.0)
+        lake = Polygon([(600.0, 600.0), (1400.0, 600.0), (1400.0, 1400.0), (600.0, 1400.0)])
+        refined, _crests = refine_lakes(
+            mesh,
+            [{"polygon": lake, "dams": []}],
+            lake_h=80.0,
+            dam_h=80.0,
+            smooth_iterations=2,
+        )
+        shore = LineString(lake.exterior.coords)
+        dist = np.asarray(
+            shapely.distance(shapely.points(refined.xy[:, 0], refined.xy[:, 1]), shore),
+            dtype=float,
+        )
+        boundary = _boundary_vertex_mask(refined.xy, refined.triangles)
+        on_shore = (dist <= 1.0) & ~boundary
+        self.assertGreater(int(on_shore.sum()), 4)
+        self.assertFalse(bool(refined.fixed[on_shore].any()))
+        # Samples remain on the generated shoreline (not slid onto a neighbour).
+        self.assertLess(float(dist[on_shore].max()), 1.0)
+
+    def test_manual_crest_vertices_are_fixed_nodes(self):
+        # Digitized bend must stay a node. Stream-style sampling fills longer segments.
+        mesh = _grid(400.0, 2000.0)
+        crest = np.array([[600.0, 1000.0], [800.0, 1120.0], [1000.0, 1000.0]], dtype=float)
+        refined, crests = refine_lakes(
+            mesh,
+            [],
+            lake_h=200.0,
+            dam_h=50.0,
+            manual_crests=[("Laurel", crest)],
+            smooth_iterations=2,
+        )
+        stored = [row for row in crests if row["name"] == "Laurel"]
+        self.assertEqual(len(stored), 1)
+        samples = np.asarray(stored[0]["crest_xy"], dtype=float)
+        self.assertGreater(len(samples), 3)
+        tree = cKDTree(refined.xy)
+        user = SOURCES.index("user")
+        stream = SOURCES.index("stream")
+        for x, y in crest:
+            dist, i = tree.query([x, y])
+            self.assertLessEqual(float(dist), 0.05)
+            self.assertTrue(bool(refined.fixed[int(i)]))
+            self.assertEqual(int(refined.source[int(i)]), user)
+            self.assertEqual(int(refined.level[int(i)]), 0)
+            self.assertNotEqual(int(refined.source[int(i)]), stream)
+        # The bend is one of the stored samples, not dropped by even spacing along the whole crest.
+        bend = np.hypot(samples[:, 0] - 800.0, samples[:, 1] - 1120.0)
+        self.assertLessEqual(float(bend.min()), 1.0e-6)
+        line = LineString(samples)
+        on = [
+            i
+            for i, (x, y) in enumerate(refined.xy)
+            if line.distance(Point(float(x), float(y))) <= 0.05 and bool(refined.fixed[i])
+        ]
+        self.assertGreaterEqual(len(on), len(samples))
+        chainage = sorted(float(line.project(Point(refined.xy[i]))) for i in on)
+        gaps = np.diff(chainage)
+        self.assertLessEqual(float(gaps.max()), 50.0 * 1.05)
+
     def test_conestogo_like_crest_has_no_dam_needles(self):
         # Conestogo failure mode in miniature: ~200 m crest at dam_h=50 against
         # 400 m cells. Dual shore+crest constraints packed ~0.2 m edges / 2° fans.
@@ -941,24 +1016,28 @@ class SwfRefineTests(unittest.TestCase):
             self.assertNotIn("swf mesh from gb", shared)
             self.assertIn("GroundElevation.list", shared)
 
-    def test_crest_cells_each_get_a_choose_line(self):
+    def test_drain_return_chooses_one_cell(self):
         s = FlowControlStructure(
             dam_name="Test Dam",
             lake_name="Test Lake",
-            crest_m=100.0,
-            crest_source="control_m",
-            x_up=0.0,
+            crest_m=339.24,
+            crest_source="winter_level_m",
+            x_up=8.0,
             y_up=0.0,
-            z_up=99.0,
+            z_up=336.0,
             x_down=10.0,
             y_down=0.0,
             z_down=99.0,
             crest_xy=((1.0, 2.0), (3.0, 2.0), (5.0, 2.0)),
         )
         text = instructions_text([s])
-        self.assertEqual(text.count("choose cell at xyz"), 3)
+        self.assertEqual(text.count("choose cell at xyz"), 1)
+        self.assertEqual(text.count("drain return name"), 1)
+        self.assertIn("Test Dam", text)
         self.assertEqual(text.count("swf drain return"), 1)
-        self.assertIn("1.000000 2.000000 99.000000", text)
+        self.assertIn("8.000000 0.000000 336.000000", text)
+        self.assertEqual(text.split("swf drain return")[1].split()[0], "339.240000")
+        self.assertNotIn("1.000000 2.000000", text)
 
     def test_node_on_boundary_edge_is_spliced_into_the_ring(self):
         from core.mesh import triangulate

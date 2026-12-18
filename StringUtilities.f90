@@ -67,6 +67,7 @@ module StringUtilities
 
             if(line(1:1) == '!') then  ! a comment
                 call Msg(trim(line))
+                call EmitDamName(nout, line)
             else if(len == 0) then  ! blank line, do nothing
                 continue
             else if(line(1:7) == 'include') then ! include a file
@@ -89,9 +90,10 @@ module StringUtilities
                         line_i=adjustl(line_i)
                         len=len_trim(line_i)
 
-                        if(line_i(1:1) == '!' .or. len == 0) then  ! a comment or blank line, do nothing
-                            !call Msg('   '//line_i(:len))
-
+                        if(len == 0) then
+                            continue
+                        else if(line_i(1:1) == '!') then  ! a comment; keep a dam name for drain return
+                            call EmitDamName(nout, line_i)
                         else ! instruction or data, write to nout
                             write(nout,'(a)') trim(line_i)
                         end if
@@ -146,6 +148,30 @@ module StringUtilities
         call Msg('...done stripping comments.')
 
     end subroutine StripComments
+
+    !----------------------------------------------------------------------
+    subroutine EmitDamName(nout, line)
+        ! '! Dam: <name>  lake=...' is a comment. Write it as drain return name so the
+        ! name reaches the build. The name is the text after the colon, up to ' lake='.
+        implicit none
+        integer(i4) :: nout
+        character(*) :: line
+        character(6) :: tag
+        character(256) :: dname
+        integer(i4) :: n, ip
+
+        if(len_trim(line) < 6) return
+        tag = line(1:6)
+        call LwrCse(tag)
+        if(tag /= '! dam:') return
+        dname = adjustl(line(7:))
+        ip = index(dname, ' lake=')
+        if(ip > 1) dname = dname(1:ip-1)
+        n = len_trim(dname)
+        if(n < 1) return
+        write(nout,'(a)') 'drain return name'
+        write(nout,'(a)') dname(1:n)
+    end subroutine EmitDamName
 
 end module StringUtilities
 

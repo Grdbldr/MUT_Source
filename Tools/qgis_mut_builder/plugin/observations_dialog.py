@@ -64,7 +64,10 @@ class ObservationsDialog(QDialog):
             "otherwise MUT assigns the nearest cell."
         )
         intro.setWordWrap(True)
+        self.intro = intro
         layout.addWidget(intro)
+        if embedded:
+            intro.hide()
 
         form = QFormLayout()
         self.file_form = form
@@ -118,7 +121,9 @@ class ObservationsDialog(QDialog):
         layout.addLayout(buttons)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        layout.addWidget(self.log, 1)
+        if embedded:
+            self.log.setMaximumHeight(48)
+        layout.addWidget(self.log, 0 if embedded else 1)
         if embedded:
             self._hide_file_row()
 

@@ -27,7 +27,7 @@ from qgis.PyQt.QtWidgets import (
 from ..core.cln_export import cln_files, has_stream_geometry, stream_preview_candidates
 from ..core.flow_control import load_matched_dams
 from ..core.mut_build import gauge_uniform_recharge, nchos_paths
-from ..core.project import CLIMATE_MODES, Project, slugify
+from ..core.project import CLIMATE_MODES, Project, adopt_built_meshes, slugify
 from ..core.settings_persist import merge_model_settings
 from .focus_dialog import FocusAreaDialog
 from .settings_ui import remember_name, select_combo_name
@@ -109,11 +109,12 @@ class BuildMutDialog(QDialog):
         self.initial_heads.addItem("Hydro (drain-anchored WT + lake/stream SWF)", "hydro")
         self.initial_heads.addItem("Surface (legacy: land surface + thin film)", "surface")
         self.initial_heads.addItem("Starting heads from another run", "restart")
+        self._select_default_initial_heads()
         self.initial_heads.setToolTip(
-            "Hydro (default): GWF water table from stream/lake drains and climate-scaled "
+            "Surface (default): gwf initial head equals surface elevation and SWF depth 1e-4 m. "
+            "Hydro: GWF water table from stream/lake drains and climate-scaled "
             "upland depth-to-water; SWF depths from lake spill, stream channel, or thin film. "
             "Writes GWF_InitialHeads.csv / SWF_InitialHeads.csv. "
-            "Surface: gwf initial head equals surface elevation and SWF depth 1e-4 m. "
             "Starting heads from another run: copy or 3D-krige final heads from the source "
             "folder onto this model's grid (mut.exe must already have written the cell centres) "
             "and load them with initial head from csv file."
@@ -151,11 +152,12 @@ class BuildMutDialog(QDialog):
         self.flow_control = QCheckBox("Apply to recognized dams")
         self.flow_control.setChecked(False)
         self.flow_control.setToolTip(
-            "SWF drain-return (MUT swf drain return / MODFLOW-USG DRT) at matched dams: "
-            "upstream deepest lake cell spills to a downstream stream node when head exceeds "
-            "the control stage (Find dams inventory when present, else published target, else DEM lake level). "
-            "The invert is recorded in a comment and is not the drain elevation. Writes "
-            "SWF_FlowControlStructures.instructions. Requires SWF and ranked streams."
+            "SWF drain-return (MUT swf drain return / MODFLOW-USG DRT) at inventory or manual dams: "
+            "upstream is the digitized spill point when set, else the deepest lake cell; "
+            "downstream is the digitized return point when set, else the first ranked-stream vertex "
+            "outside the lake. Crest is the control stage (manual entry, Find dams inventory, "
+            "published target, or DEM lake level). The invert is comment-only. Writes "
+            "SWF_FlowControlStructures.instructions. Requires SWF; auto spill/return need ranked streams."
         )
         fcs_form.addRow("", self.flow_control)
         layout.addWidget(fcs_box)
@@ -260,6 +262,57 @@ class BuildMutDialog(QDialog):
             return None
         return self.project.get_mesh(self.mesh.currentText())
 
+    def sync_built_meshes(self) -> None:
+        """See a mesh that was built after this dialog loaded ``project.yaml``.
+
+        The gauge recharge row is disabled while ``current_mesh()`` is empty, because
+        the rate needs the mesh area. A built mesh can be missing from the yaml the
+        dialog loaded (a later page saved an older Project). ``mesh.json`` is enough
+        to put that mesh back on the combo.
+        """
+        if self.project is None:
+            return
+        before = {spec.slug for spec in self.project.meshes}
+        adopt_built_meshes(self.project)
+        combo_changed = False
+        self.mesh.blockSignals(True)
+        try:
+            for spec in self.project.meshes:
+                if spec.status != "built":
+                    continue
+                if not (self.project.mesh_dir(spec) / f"{spec.slug}.grd").is_file():
+                    continue
+                if self.mesh.findText(spec.name) < 0:
+                    self.mesh.addItem(spec.name)
+                    combo_changed = True
+            if not self.mesh.currentText() and self.mesh.count():
+                self.mesh.setCurrentIndex(0)
+                combo_changed = True
+        finally:
+            self.mesh.blockSignals(False)
+        added = any(spec.slug not in before for spec in self.project.meshes)
+        if added or combo_changed:
+            name = self.model_name_text()
+            saved = self.project.get_model(name) if name else None
+            self.refresh_summary_and_defaults(use_saved_model=saved is not None)
+            return
+        # Mesh was already on the combo, but the gauge row was turned off before the
+        # mesh area could be read. Enable it without replacing a climate the user picked.
+        if self.current_mesh() is None or self._gauge_item_is_enabled():
+            return
+        self._update_capability_flags(apply_heuristics=False)
+        if self._gauge_item_is_enabled() and self.climate.currentIndex() < 0:
+            idx = self.climate.findData("gauge")
+            if idx >= 0:
+                self.climate.setCurrentIndex(idx)
+
+    def _gauge_item_is_enabled(self) -> bool:
+        idx = self.climate.findData("gauge")
+        if idx < 0:
+            return False
+        item = self.climate.model().item(idx)
+        return item is None or item.isEnabled()
+
     def model_name_changed(self, name: str) -> None:
         if self._applying_model:
             return
@@ -341,6 +394,12 @@ class BuildMutDialog(QDialog):
         finally:
             self._applying_model = False
 
+    def _select_default_initial_heads(self) -> None:
+        """New models start on legacy land surface + thin film until the user picks another mode."""
+        idx = self.initial_heads.findData("surface")
+        if idx >= 0:
+            self.initial_heads.setCurrentIndex(idx)
+
     def refresh_summary_and_defaults(self, *, use_saved_model: bool) -> None:
         """Update summary and, for new models, apply filesystem heuristics for checkboxes."""
         if use_saved_model:
@@ -348,6 +407,7 @@ class BuildMutDialog(QDialog):
             if name and self.project and self.project.get_model(name):
                 self.apply_saved_model(name)
                 return
+        self._select_default_initial_heads()
         self._update_capability_flags(apply_heuristics=True)
         self._write_summary()
 
@@ -361,6 +421,13 @@ class BuildMutDialog(QDialog):
     def _have_dams(self) -> bool:
         if self.project is None:
             return False
+        from ..core.manual_dams import manual_dams_for_flow_control
+
+        try:
+            if manual_dams_for_flow_control(self.project):
+                return True
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
         sources = self.project.surfaces_dir / "sources.json"
         try:
             return bool(load_matched_dams(sources))
@@ -644,7 +711,7 @@ class BuildMutDialog(QDialog):
                 recharge_mm_per_yr=float(self.recharge.value()),
                 lake_level_obs=self.lake_level_obs.isChecked(),
                 flow_control_structures=self.flow_control.isChecked(),
-                initial_heads=self.initial_heads.currentData() or "hydro",
+                initial_heads=self.initial_heads.currentData() or "surface",
                 restart_source=self.restart_source.filePath().strip(),
                 status=existing.status if existing else "defined",
             )
@@ -712,7 +779,7 @@ class BuildMutDialog(QDialog):
             recharge_mm_per_yr=float(self.recharge.value()),
             lake_level_obs=self.lake_level_obs.isChecked(),
             flow_control_structures=self.flow_control.isChecked(),
-            initial_heads=self.initial_heads.currentData() or "hydro",
+            initial_heads=self.initial_heads.currentData() or "surface",
             restart_source=self.restart_source.filePath().strip(),
             status=existing.status if existing else "defined",
         )
@@ -727,32 +794,62 @@ class BuildMutDialog(QDialog):
         self.update_buttons()
         QgsApplication.taskManager().addTask(self.task)
 
+    def _message_parent(self):
+        proxy = getattr(self, "write_proxy", None)
+        if proxy is not None:
+            window = proxy.window()
+            if window is not None:
+                return window
+        return self
+
+    def _report_write_error(self, text: str) -> None:
+        self.append(text)
+        detail = text.strip()
+        if "Traceback (most recent call last):" in detail:
+            detail = next((line.strip() for line in reversed(detail.splitlines()) if line.strip()), detail)
+        QMessageBox.warning(self._message_parent(), "Write MUT project", detail)
+
     def on_built(self, ok: bool) -> None:
         task, self.task = self.task, None
-        self.update_buttons()
-        if task is None:
-            return
-        if not ok or task.result is None:
-            self.append(task.error or "Build MUT project failed.")
-            return
-        self.project = task.project
-        mut = task.result.outputs.get("mut")
-        if mut is not None:
-            self.append(f"Wrote {mut}")
-            self.append(mut.read_text(encoding="utf-8")[:2000])
-        post = task.result.outputs.get("post")
-        if post is not None:
-            self.append(f"Wrote {post}")
-        name = self.model_name_text()
-        if name and self.model_name.findText(name) < 0:
-            self.model_name.blockSignals(True)
-            self.model_name.addItem(name)
-            self.model_name.blockSignals(False)
-        if name and self.project.get_model(name):
-            self.apply_saved_model(name)
-        else:
-            self._write_summary()
-        self.update_buttons()
+        try:
+            if task is None:
+                return
+            if not ok or task.result is None:
+                self._report_write_error(task.error or "Write MUT project failed.")
+                return
+            self.project = task.project
+            mut = task.result.outputs.get("mut")
+            if mut is not None:
+                self.append(f"Wrote {mut}")
+                self.append(mut.read_text(encoding="utf-8")[:2000])
+            post = task.result.outputs.get("post")
+            if post is not None:
+                self.append(f"Wrote {post}")
+            missing = [
+                name
+                for name, path in (("_build.mut", mut), ("_post.mut", post))
+                if path is None or not Path(path).is_file()
+            ]
+            if missing:
+                self._report_write_error(
+                    "Write MUT project did not produce " + " and ".join(missing) + "."
+                )
+                return
+            name = self.model_name_text()
+            if name and self.model_name.findText(name) < 0:
+                self.model_name.blockSignals(True)
+                self.model_name.addItem(name)
+                self.model_name.blockSignals(False)
+            if name and self.project.get_model(name):
+                self.apply_saved_model(name)
+            else:
+                self._write_summary()
+        except Exception as exc:  # noqa: BLE001 (shown in the log and a message box)
+            self._report_write_error(
+                "Write MUT project hit an error after the model files were saved.\n" + str(exc)
+            )
+        finally:
+            self.update_buttons()
 
     def cancel(self) -> None:
         if self.task is not None:

@@ -40,7 +40,7 @@ from .flows import (
     load_flows,
     m_per_d_to_mm_per_yr,
     mm_per_yr_to_m_per_d,
-    downstream_gauge,
+    resolve_downstream_gauge,
     retrieve_flows,
 )
 from .initial_conditions import (
@@ -56,6 +56,7 @@ from .initial_conditions import (
 from .flow_control import (
     INSTRUCTIONS_NAME as FLOW_CONTROL_INSTRUCTIONS,
     find_flow_control_structures,
+    seasonal_dam_status,
     write_flow_control_instructions,
 )
 from .lake_obs import (
@@ -537,10 +538,12 @@ def _cln_area_m2(project: Project, spec: MeshSpec) -> float:
 def gauge_uniform_recharge(project: Project, spec: MeshSpec) -> dict | None:
     """Downstream-gauge uniform recharge, or ``None`` when discharge or area is missing.
 
-    Rate is mean Q (m3/s) * 86400 / mesh area (m2). The gauge is the ``flows.json`` entry
-    with the largest positive long-term mean discharge.
+    Rate is mean Q (m3/s) * 86400 / mesh area (m2). The gauge is the positive-discharge
+    station at the current level-1 outlet (a short K-water overlap counts). A saved
+    project-location gauge with no positive discharge does not disable this when a
+    rough-area gauge at the stream outlet has a positive mean.
     """
-    gauge = downstream_gauge(load_flows(project))
+    gauge = resolve_downstream_gauge(project)
     area = _mesh_area_m2(project, spec)
     if gauge is None or area <= 0.0:
         return None
@@ -616,7 +619,7 @@ def write_build_mut(
     oc_times: list[str] | None = None,
     lake_level_obs: bool = False,
     flow_control_structures: bool = False,
-    initial_heads: str = "hydro",
+    initial_heads: str = "surface",
     outlet_rel: str | None = None,
     restart_domains: list | None = None,
     restart_source: Path | str | None = None,
@@ -754,11 +757,14 @@ def write_build_mut(
     from .wells import load_wells
 
     well_rows = load_wells(project)
+    wrote_cln = False
     if include_cln or well_rows:
-        body.append("")
-        for line in _cln_block(
+        cln_block = _cln_block(
             project, spec, model_dir, include_streams=include_cln, wells=well_rows
-        ).splitlines():
+        )
+        wrote_cln = bool(cln_block.strip())
+        body.append("")
+        for line in cln_block.splitlines():
             body.append(f"    {line}" if line else "")
 
     obs = _observation_block(project, model_dir, include_swf=include_swf, include_cln=include_cln or bool(well_rows))
@@ -803,6 +809,13 @@ def write_build_mut(
             "    gwf",
             "        gwf initial head equals surface elevation",
         ]
+        if wrote_cln:
+            body += [
+                "",
+                "    active domain",
+                "    cln",
+                "        cln initial head equals nearest gwf cell",
+            ]
         if include_swf:
             body += [
                 "",
@@ -961,6 +974,18 @@ def build_mut_project(
         _, idx = tree.query(xy[~finite], k=1)
         z_ground[~finite] = z_ground[finite][idx]
         result.warnings.append(f"Filled {filled} ground elevation(s) from nearest nodes")
+    from .manual_dams import apply_manual_crest_elevations
+
+    dam_h = float(getattr(spec, "swf_dam_cell_m", 20.0) or 20.0)
+    n_crest = apply_manual_crest_elevations(
+        project,
+        xy,
+        z_ground,
+        spacing_m=max(dam_h * 0.5, 10.0),
+        log=log,
+    )
+    if n_crest:
+        log(f"  Applied manual dam crest elevations at {n_crest:,} mesh node(s)")
     write_elevation_list(model_dir / "GroundElevation.list", z_ground, "Ground elevation (m)")
     if include_swf:
         from .mesh import read_gridbuilder
@@ -985,6 +1010,16 @@ def build_mut_project(
                 _, idx = tree.query(swf_xy[~finite], k=1)
                 z_swf[~finite] = z_swf[finite][idx]
                 result.warnings.append(f"Filled {int(missing.sum())} SWF ground elevation(s) from nearest nodes")
+            n_swf_crest = apply_manual_crest_elevations(
+                project,
+                swf_xy,
+                z_swf,
+                spacing_m=max(dam_h * 0.5, 10.0),
+                save=False,
+                log=log,
+            )
+            if n_swf_crest:
+                log(f"  Applied manual dam crest elevations at {n_swf_crest:,} SWF node(s)")
             write_elevation_list(model_dir / "SWF_GroundElevation.list", z_swf, "SWF ground elevation (m)")
     progress(40)
 
@@ -1032,7 +1067,12 @@ def build_mut_project(
         climate_mode = "none"
 
     # Refresh outlet gauges once streams exist on the mesh (regional run may have used the project location only).
-    if project.options.climate_retrieval:
+    if not project.options.include_climate and climate_mode in ("average", "transient", "gauge"):
+        result.warnings.append(
+            "Climate is not included. Downloaded climate and outlet flows stay on disk and are not used."
+        )
+        climate_mode = "none"
+    if project.options.include_climate and project.options.climate_retrieval:
         try:
             prepare_network()
             log("  Refreshing outlet river-flow gauges ...")
@@ -1051,6 +1091,24 @@ def build_mut_project(
                 "No .nchos.Outlet for critical-depth SWBC (need level-1 stream ends on the mesh "
                 "boundary). SWF critical depth is omitted — not Stream level 1."
             )
+    want_flow_control = bool(model.flow_control_structures) and project.options.include_dams
+    flow_structures: list = []
+    if include_swf and want_flow_control:
+        node_xy = swf_xy if swf_xy is not None else xy
+        node_z = z_swf if z_swf is not None else z_ground
+        flow_structures, fcs_warns = find_flow_control_structures(
+            project, spec, xy=node_xy, z_ground=node_z
+        )
+        for warning in fcs_warns:
+            result.warnings.append(warning)
+        if climate_mode == "transient":
+            for structure in flow_structures:
+                if seasonal_dam_status(structure) == "incomplete":
+                    result.warnings.append(
+                        f"{structure.dam_name} has winter and summer levels but not both date windows; "
+                        "the drain stays at the winter level"
+                    )
+
     oc_times = ["1.0"]
     if climate_mode in ("average", "transient", "gauge", "specified"):
         lta = (climate_summary or {}).get("lta") or {}
@@ -1163,6 +1221,7 @@ def build_mut_project(
             ]
             spinup_days = AVERAGE_SPINUP_DAYS
             log(f"  Specified recharge={mm:.6g} mm/yr ({uniform_rate:.6g} m/d) over the entire domain")
+        seasonal_dams = flow_structures if climate_mode == "transient" else None
         forcing = write_climate_forcing_instructions(
             model_dir / "ClimateForcing.instructions",
             mode=climate_mode,
@@ -1181,6 +1240,8 @@ def build_mut_project(
             spinup_detail=spinup_detail,
             uniform_rate=uniform_rate,
             rate_notes=rate_notes,
+            seasonal_dams=seasonal_dams,
+            season_warnings=result.warnings,
         )
         result.outputs["climate_forcing"] = forcing
         climate_text = forcing.read_text(encoding="utf-8")
@@ -1199,7 +1260,7 @@ def build_mut_project(
         # Still document observed Q even without climate forcing
         (model_dir / "ObservedFlows.txt").write_text("\n".join(observed_notes) + "\n", encoding="utf-8")
 
-    want_lake_obs = bool(model.lake_level_obs)
+    want_lake_obs = bool(model.lake_level_obs) and project.options.include_lakes
     lake_obs_written = False
     if include_swf and want_lake_obs:
         lakes_gj = project.surfaces_dir / "lakes.geojson"
@@ -1224,12 +1285,9 @@ def build_mut_project(
     elif want_lake_obs and not include_swf:
         result.warnings.append("Lake level observation points need the SWF domain; skipped")
 
-    want_flow_control = bool(model.flow_control_structures)
     flow_control_written = False
     if include_swf and want_flow_control:
-        structures, fcs_warns = find_flow_control_structures(project, spec)
-        for w in fcs_warns:
-            result.warnings.append(w)
+        structures = flow_structures
         if structures:
             fcs_path = write_flow_control_instructions(model_dir / FLOW_CONTROL_INSTRUCTIONS, structures)
             result.outputs["flow_control"] = fcs_path
@@ -1240,7 +1298,7 @@ def build_mut_project(
     elif want_flow_control and not include_swf:
         result.warnings.append("Flow control structures need the SWF domain; skipped")
 
-    initial_heads = model.initial_heads if model.initial_heads in ("hydro", "surface", "restart") else "hydro"
+    initial_heads = model.initial_heads if model.initial_heads in ("hydro", "surface", "restart") else "surface"
     restart_domains = None
     restart_source: Path | None = None
     if initial_heads == "restart":

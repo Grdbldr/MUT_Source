@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -11,7 +12,7 @@ import yaml
 
 from .geo import Grid, centred_grid, utm_epsg
 
-BOUNDARY_MODES = ("square", "rectangle", "watershed", "file")
+BOUNDARY_MODES = ("square", "rectangle", "watershed", "drains", "file")
 FOCUS_MODES = ("rectangle", "digitized", "file", "feature_watershed", "feature")
 DELINEATIONS = ("none", "regional_dem", "global_watersheds")
 STREAM_SOURCES = ("auto", "ohn", "nhdplus", "osm", "dem")
@@ -54,6 +55,10 @@ class Options:
     lake_bathymetry: bool = True
     lake_min_area_ha: float = 2.0
     climate_retrieval: bool = True
+    include_streams: bool = False
+    include_lakes: bool = False
+    include_dams: bool = False
+    include_climate: bool = False
 
 
 def slugify(name: str, default: str = "project") -> str:
@@ -96,7 +101,7 @@ class StreamOptions:
 
     source: str = "auto"
     levels: int = 2
-    min_length_km: float = 5.0
+    min_length_km: float = 5.0  # legacy default; dialogs replace 5 with 10% of sqrt(boundary area)
     spacing_m: float = 0.0  # 0 = the mesh boundary spacing
     main_river: str = ""
     include_canals: bool = False
@@ -180,7 +185,7 @@ class ModelSpec:
     recharge_mm_per_yr: float = 0.0
     lake_level_obs: bool = True
     flow_control_structures: bool = False
-    initial_heads: str = "hydro"
+    initial_heads: str = "surface"
     restart_source: str = ""
     status: str = "defined"
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
@@ -215,6 +220,7 @@ class Project:
     boundary_name: str = ""
     boundary_source: str = ""
     boundary_margin_km: float = 1.0
+    rough_area_file: str = ""
     providers: list[str] = field(default_factory=list)
     data_files: list[DataFile] = field(default_factory=list)
     options: Options = field(default_factory=Options)
@@ -248,6 +254,10 @@ class Project:
         return self.output_path / "1_data" / "boundary" / "model_boundary.geojson"
 
     @property
+    def default_rough_area_path(self) -> Path:
+        return self.output_path / "1_data" / "area" / "rough_area.geojson"
+
+    @property
     def slug(self) -> str:
         return slugify(self.name)
 
@@ -272,16 +282,24 @@ class Project:
         return self.output_path / f"{self.slug}.qgz"
 
     def regional_grid(self) -> Grid:
-        """Square around the project location, or the boundary extent plus ``boundary_margin_km``."""
+        """Square around the project location, the rough area, or the boundary plus its margin.
+
+        A model boundary wins. Until one is applied, a drawn rough area sets the grid.
+        """
         res = self.options.coarse_resolution_m
-        if not self.has_boundary:
+        outline: Path | None = None
+        if self.has_boundary:
+            path = Path(self.boundary_file) if self.boundary_file else None
+            if path is None or not path.is_file():
+                raise ValueError(f"Boundary file not found: '{self.boundary_file}'")
+            outline = path
+        elif self.rough_area_file and Path(self.rough_area_file).is_file():
+            outline = Path(self.rough_area_file)
+        if outline is None:
             return centred_grid(self.epsg, self.lat, self.lon, self.regional_buffer_km * 1000.0, res)
-        path = Path(self.boundary_file)
-        if not self.boundary_file or not path.exists():
-            raise ValueError(f"Boundary file not found: '{self.boundary_file}'")
         from .boundary import boundary_bounds, snap_out
 
-        xmin, ymin, xmax, ymax = boundary_bounds(path, self.epsg)
+        xmin, ymin, xmax, ymax = boundary_bounds(outline, self.epsg)
         pad = self.boundary_margin_km * 1000.0
         return Grid(
             self.epsg,
@@ -392,14 +410,72 @@ class Project:
         unknown = set(data) - known
         if unknown:
             raise ValueError(f"Unknown keys in project file: {sorted(unknown)}")
-        return cls(**data)
+        project = cls(**data)
+        project._infer_include_flags(options)
+        return project
+
+    def _feature_on_disk(self, kind: str) -> bool:
+        """True when a previous download already wrote this conceptual piece."""
+        root = self.output_path
+        if kind == "streams":
+            if (root / "1_data" / "streams" / "raw_streams.geojson").is_file():
+                return True
+            preview = self.mesh_root / "_streams"
+            return preview.is_dir() and any(preview.glob("*.gpkg"))
+        if kind == "lakes":
+            return (self.surfaces_dir / "lakes.geojson").is_file()
+        if kind == "dams":
+            dams = root / "1_data" / "dams"
+            return (dams / "control_structures.geojson").is_file() or (dams / "manual_dams.geojson").is_file()
+        if kind == "climate":
+            return (root / "1_data" / "climate" / "climate.json").is_file()
+        return False
+
+    def _infer_include_flags(self, raw: dict) -> None:
+        """Old project files have no include flags. Data already on disk stays included."""
+        if "include_streams" not in raw:
+            self.options.include_streams = self._feature_on_disk("streams")
+        if "include_lakes" not in raw:
+            self.options.include_lakes = self._feature_on_disk("lakes")
+        if "include_dams" not in raw:
+            self.options.include_dams = self._feature_on_disk("dams")
+        if "include_climate" not in raw:
+            included = bool(raw.get("climate_retrieval")) or self._feature_on_disk("climate")
+            self.options.include_climate = included
+            self.options.climate_retrieval = included
 
     def save(self, path: Path | None = None) -> Path:
         path = Path(path) if path else self.yaml_path
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Another page may still hold a Project loaded before a mesh or focus was
+        # written. Keep those records, and a built mesh that exists only as mesh.json.
+        self._retain_disk_records(path)
+        adopt_built_meshes(self)
         with open(path, "w", encoding="utf-8") as handle:
             yaml.safe_dump(self.to_dict(), handle, sort_keys=False, allow_unicode=True)
         return path
+
+    def _retain_disk_records(self, path: Path) -> None:
+        """Keep meshes, focus areas, and models that this object never loaded."""
+        if not path.is_file():
+            return
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            stored = type(self).from_dict(data)
+        except (OSError, ValueError, TypeError, yaml.YAMLError):
+            return
+        have_mesh = {spec.slug for spec in self.meshes}
+        for spec in stored.meshes:
+            if spec.slug not in have_mesh:
+                self.meshes.append(spec)
+        have_focus = {focus.slug for focus in self.focus_areas}
+        for focus in stored.focus_areas:
+            if focus.slug not in have_focus:
+                self.focus_areas.append(focus)
+        have_model = {model.slug for model in self.models}
+        for model in stored.models:
+            if model.slug not in have_model:
+                self.models.append(model)
 
     @classmethod
     def load(cls, path: Path) -> "Project":
@@ -408,6 +484,7 @@ class Project:
             data = yaml.safe_load(handle) or {}
         project = cls.from_dict(data)
         project.rebase(path.resolve().parent)
+        adopt_built_meshes(project)
         return project
 
     def rebase(self, folder: Path) -> None:
@@ -427,6 +504,7 @@ class Project:
 
         self.data_folder = moved(self.data_folder)
         self.boundary_file = moved(self.boundary_file)
+        self.rough_area_file = moved(self.rough_area_file)
         for focus in self.focus_areas:
             focus.boundary_file = moved(focus.boundary_file)
         for spec in self.meshes:
@@ -435,3 +513,39 @@ class Project:
         for data_file in self.data_files:
             data_file.path = moved(data_file.path)
         self.output_folder = str(new)
+
+
+def adopt_built_meshes(project: "Project") -> list[MeshSpec]:
+    """Add built meshes that are on disk under ``2_mesh`` but missing from ``project``.
+
+    A focus-area save can rewrite ``project.yaml`` from a Project loaded before the
+    mesh build, leaving ``meshes: []`` while ``2_mesh/<name>/mesh.json`` and the
+    Grid Builder files are still there. The recharge page then has no mesh area and
+    disables downstream-gauge recharge even though ``flows.json`` has a mean discharge.
+    """
+    root = project.mesh_root
+    if not root.is_dir():
+        return []
+    known = {spec.slug for spec in project.meshes}
+    mesh_fields = set(MeshSpec.__dataclass_fields__)
+    added: list[MeshSpec] = []
+    for summary in sorted(root.glob("*/mesh.json")):
+        try:
+            data = json.loads(summary.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            continue
+        raw = data.get("mesh")
+        if not isinstance(raw, dict):
+            continue
+        try:
+            spec = MeshSpec(**{key: value for key, value in raw.items() if key in mesh_fields})
+        except (TypeError, ValueError):
+            continue
+        if spec.slug in known or spec.status != "built":
+            continue
+        if not (summary.parent / f"{spec.slug}.grd").is_file():
+            continue
+        project.set_mesh(spec)
+        known.add(spec.slug)
+        added.append(spec)
+    return added

@@ -579,6 +579,8 @@ def write_climate_forcing_instructions(
     spinup_detail: dict | None = None,
     uniform_rate: float | None = None,
     rate_notes: list[str] | None = None,
+    seasonal_dams: list | None = None,
+    season_warnings: list[str] | None = None,
 ) -> Path:
     """``ClimateForcing.instructions`` included from ``_build.mut``.
 
@@ -587,7 +589,9 @@ def write_climate_forcing_instructions(
     (SWF recharge option 4, or GWF recharge option 1 when SWF is omitted). No CLN split.
     Those constant-rate modes use one TR stress period (``AVERAGE_SPINUP_DAYS`` = 1e7 d)
     with ATS caps (``tmaxat`` = 1e6 d, ``tadjat`` = 1.1) and ``deltat``/``tminat`` = 1e-7/1e-7 d.
-    ``transient``: monthly P → SWF RCH and PET → GWF EVT.
+    ``transient``: monthly P → SWF RCH and PET → GWF EVT. A dam with both a
+    winter and a summer level, and both date windows, also gets
+    ``drain return elevation`` for that month.
 
     ``outlet_rel`` must be ``.nchos.Outlet`` (downstream level-1 ends on the boundary), never a
     ``Stream level k`` file — those select the whole stem and create thousands of critical-depth cells.
@@ -775,6 +779,7 @@ def write_climate_forcing_instructions(
                 "",
             ]
     elif mode == "transient":
+        outside_warned: set[str] = set()
         for i, row in enumerate(monthly, start=1):
             p = float(row["P_m_per_d"])
             pet = float(row["PET_m_per_d"])
@@ -825,10 +830,58 @@ def write_climate_forcing_instructions(
                 f"    {EXDP_M}",
                 "",
             ]
+            lines += _drain_elevation_lines(
+                seasonal_dams,
+                int(row["year"]),
+                int(row["month"]),
+                season_warnings,
+                outside_warned,
+            )
     else:
         raise ValueError(f"Unknown climate mode '{mode}'")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def _drain_elevation_lines(
+    structures,
+    year: int,
+    month: int,
+    warnings: list[str] | None,
+    outside_warned: set[str],
+) -> list[str]:
+    """``drain return elevation`` lines for seasonal dams in this calendar month."""
+    from .flow_control import season_drain_elevation, seasonal_dam_status
+
+    lines: list[str] = []
+    for structure in structures or []:
+        if seasonal_dam_status(structure) != "seasonal":
+            continue
+        elev, why = season_drain_elevation(
+            year,
+            month,
+            structure.crest_m,
+            float(structure.summer_level_m),
+            structure.winter_from,
+            structure.winter_to,
+            structure.summer_from,
+            structure.summer_to,
+        )
+        if why == "outside" and structure.dam_name not in outside_warned:
+            outside_warned.add(structure.dam_name)
+            note = (
+                f"{structure.dam_name}: a month falls outside both winter and summer dates; "
+                "that month uses the winter level"
+            )
+            if warnings is not None:
+                warnings.append(note)
+        lines += [
+            "drain return elevation",
+            f"  {structure.dam_name}",
+            f"  {elev:.6f}",
+            "",
+        ]
+    return lines
 
 
 def retrieve_climate(

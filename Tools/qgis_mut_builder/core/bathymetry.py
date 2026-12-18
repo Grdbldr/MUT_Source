@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -26,11 +27,27 @@ from .net import session
 from .providers.base import SourceRecord
 from .raster import _wkt, read_array, warp_to_grid
 
+# Public interpreters. overpass-api.de often answers 502 while its queue is full; the others are tried in order.
 OVERPASS_URLS = (
+    "https://lz4.overpass-api.de/api/interpreter",
+    "https://z.overpass-api.de/api/interpreter",
     bnd.OVERPASS,
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 )
+# Geofabrik continent extracts (ovp.dresel.systems). Used only when the whole query bbox sits inside the extract.
+_OVERPASS_REGIONS = (
+    ("https://ovp.dresel.systems/api-na/interpreter", -180.0, 14.5, -52.0, 84.0),
+    ("https://ovp.dresel.systems/api-ca/interpreter", -93.0, 5.0, -77.0, 18.5),
+    ("https://ovp.dresel.systems/api-sa/interpreter", -82.0, -56.0, -34.0, 13.0),
+    ("https://ovp.dresel.systems/api/interpreter", -25.0, 34.0, 45.0, 72.0),
+    ("https://ovp.dresel.systems/api-af/interpreter", -20.0, -35.0, 55.0, 38.0),
+    ("https://ovp.dresel.systems/api-as/interpreter", 40.0, -11.0, 180.0, 78.0),
+    ("https://ovp.dresel.systems/api-oc/interpreter", 112.0, -48.0, 180.0, 0.0),
+)
+_QUERY_BBOX = re.compile(r"\(([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?)\)")
+_CAPACITY = {429, 502, 503, 504}
 MNRF = "https://ws.lioservices.lrc.gov.on.ca/arcgis2/rest/services/LIO_OPEN_DATA/LIO_Open01/MapServer"
 MNRF_LINES, MNRF_POINTS = 30, 27
 MNRF_COVERAGE = GeoBBox(-95.2, 41.6, -74.3, 56.9)
@@ -127,7 +144,7 @@ def overpass_area(bbox: GeoBBox) -> str:
     return f"({bbox.south},{bbox.west},{bbox.north},{bbox.east})"
 
 
-def _overpass(bbox: GeoBBox) -> dict:
+def _overpass(bbox: GeoBBox, log: Callable[[str], None] | None = None) -> dict:
     area = overpass_area(bbox)
     return overpass_json(
         "[out:json][timeout:240];("
@@ -135,25 +152,136 @@ def _overpass(bbox: GeoBBox) -> dict:
         f'way["landuse"="reservoir"]{area};relation["landuse"="reservoir"]{area};'
         ");out geom;",
         "lake",
+        log=log,
     )
 
 
-def overpass_json(query: str, what: str, read_timeout: float = 240, attempts: int = 2) -> dict:
-    """Run an Overpass query, trying each server (``attempts`` rounds when they fail quickly)."""
+def _regional_urls(query: str) -> list[str]:
+    """Interpreters whose extract contains every bbox in ``query``."""
+    boxes = [(float(s), float(w), float(n), float(e)) for s, w, n, e in _QUERY_BBOX.findall(query)]
+    if not boxes:
+        return []
+    south, west = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    north, east = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    if west > east:
+        return []
+    return [
+        url
+        for url, left, bottom, right, top in _OVERPASS_REGIONS
+        if west >= left and east <= right and south >= bottom and north <= top
+    ]
+
+
+def _http_status(exc: BaseException) -> int | None:
+    response = getattr(exc, "response", None)
+    code = getattr(response, "status_code", None)
+    if isinstance(code, int):
+        return code
+    code = getattr(exc, "code", None)
+    return code if isinstance(code, int) else None
+
+
+def _capacity_error(exc: BaseException) -> bool:
+    if _http_status(exc) in _CAPACITY:
+        return True
+    return "timeout" in type(exc).__name__.lower()
+
+
+def _short_error(exc: BaseException) -> str:
+    return " ".join(str(exc).split(" for url:")[0].split())[:180]
+
+
+def _overpass_document(resp) -> dict:
+    """Overpass JSON with an ``elements`` list. HTML error pages and ban objects are failures."""
+    text = (resp.text or "").lstrip()
+    if text.startswith("{"):
+        data = resp.json()
+        elements = data.get("elements") if isinstance(data, dict) else None
+        if isinstance(elements, list):
+            if not elements:
+                stamp = str((data.get("osm3s") or {}).get("timestamp_osm_base") or "")
+                if not re.match(r"\d{4}-\d{2}-\d{2}", stamp):
+                    raise RuntimeError("server returned an empty result without a database timestamp")
+            return data
+        message = data.get("error") if isinstance(data, dict) else None
+        raise RuntimeError(str(message or "response had no elements")[:240])
+    marker = "Error</strong>:"
+    at = text.find(marker)
+    if at >= 0:
+        detail = text[at + len(marker) :]
+        stop = detail.find("</p>")
+        detail = detail[:stop] if stop >= 0 else detail[:240]
+        raise RuntimeError(" ".join(detail.split())[:240])
+    raise RuntimeError("response was not Overpass JSON")
+
+
+def overpass_json(
+    query: str,
+    what: str,
+    read_timeout: float = 240,
+    attempts: int = 3,
+    log: Callable[[str], None] | None = None,
+) -> dict:
+    """Run an Overpass query. A regional extract is tried first; a busy server is retried."""
+    regional = _regional_urls(query)
+    urls = list(dict.fromkeys([*regional, *OVERPASS_URLS]))
     errors: list[str] = []
-    start = time.monotonic()
-    for attempt in range(attempts):
-        for url in OVERPASS_URLS:
+    empty: dict | None = None
+    regional_answered = 0
+    busy: list[str] = []
+
+    def take(url: str) -> dict | None:
+        nonlocal empty, regional_answered
+        resp = session().post(url, data={"data": query}, timeout=(20, read_timeout))
+        resp.raise_for_status()
+        data = _overpass_document(resp)
+        if url in regional:
+            regional_answered += 1
+        if data["elements"]:
+            return data
+        empty = data
+        return None
+
+    def accept_empty() -> bool:
+        return empty is not None and (not regional or regional_answered >= len(regional))
+
+    for url in urls:
+        try:
+            found = take(url)
+        except Exception as exc:  # noqa: BLE001 (try the next Overpass server)
+            errors.append(f"{url.split('/')[2]}: {_short_error(exc)}")
+            if _capacity_error(exc):
+                busy.append(url)
+                if log:
+                    log(f"OpenStreetMap {what} server is busy ({url.split('/')[2]}); trying another.")
+            continue
+        if found is not None:
+            return found
+        if empty is not None and accept_empty():
+            return empty
+    for attempt in range(max(attempts - 1, 0)):
+        if not busy or accept_empty():
+            break
+        wait = (8, 20, 40)[min(attempt, 2)]
+        if log:
+            log(f"OpenStreetMap {what} servers are busy; retrying in {wait} s.")
+        time.sleep(wait)
+        still: list[str] = []
+        for url in busy:
             try:
-                resp = session().post(url, data={"data": query}, timeout=(20, read_timeout))
-                resp.raise_for_status()
-                return resp.json()
-            except Exception as exc:  # noqa: BLE001 (try the next Overpass server)
-                errors.append(f"{url.split('/')[2]}: {exc}")
-        if attempt < attempts - 1:
-            if time.monotonic() - start > 120:
-                break
-            time.sleep(20)
+                found = take(url)
+            except Exception as exc:  # noqa: BLE001 (the next round tries servers that were at capacity)
+                errors.append(f"{url.split('/')[2]}: {_short_error(exc)}")
+                if _capacity_error(exc):
+                    still.append(url)
+                continue
+            if found is not None:
+                return found
+            if empty is not None and accept_empty():
+                return empty
+        busy = still
+    if empty is not None:
+        return empty
     raise RuntimeError(f"OpenStreetMap {what} query failed (all servers busy, try again later): " + "; ".join(errors[-3:]))
 
 
@@ -165,7 +293,7 @@ def osm_lakes(bbox: GeoBBox, cache_dir: Path, refresh: bool, log: Callable[[str]
         data = json.loads(cache.read_text(encoding="utf-8"))
     else:
         log("Lakes: querying OpenStreetMap water bodies ...")
-        data = _overpass(bbox)
+        data = _overpass(bbox, log)
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(data), encoding="utf-8")
     lakes = []
@@ -196,24 +324,78 @@ def osm_lakes(bbox: GeoBBox, cache_dir: Path, refresh: bool, log: Callable[[str]
 # --- measured depths ---------------------------------------------------------------------------------------------
 
 
-def _mnrf_query(layer: int, params: dict) -> dict:
-    resp = session().post(f"{MNRF}/{layer}/query", data={"f": "json", **params}, timeout=180)
-    resp.raise_for_status()
-    data = resp.json()
-    if "error" in data:
-        raise RuntimeError(f"Ontario bathymetry service: {data['error'].get('message', data['error'])}")
-    return data
+def _mnrf_query(layer: int, params: dict, attempts: int = 1) -> dict:
+    """Query one LIO layer. ``Error performing query operation`` is retried; it is often transient."""
+    last: Exception | None = None
+    for attempt in range(max(attempts, 1)):
+        try:
+            resp = session().post(f"{MNRF}/{layer}/query", data={"f": "json", **params}, timeout=180)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001 (connection, HTTP, and non-JSON pages are retried)
+            if isinstance(exc, InterruptedError):
+                raise
+            last = exc
+        else:
+            if "error" not in data:
+                return data
+            err = data["error"]
+            message = err.get("message", err) if isinstance(err, dict) else err
+            last = RuntimeError(f"Ontario bathymetry service: {message}")
+        if attempt + 1 < attempts:
+            time.sleep(2 * (attempt + 1))
+    if isinstance(last, RuntimeError):
+        raise last
+    raise RuntimeError(f"Ontario bathymetry service: {last}")
 
 
-def _mnrf_layer(layer: int, bbox: GeoBBox) -> list[dict]:
-    """All features of ``layer`` in ``bbox``; the service fails on large responses, so ids are fetched in batches."""
-    ids = _mnrf_query(layer, {
+def _split_bbox(bbox: GeoBBox) -> list[GeoBBox]:
+    mid_lon = 0.5 * (bbox.west + bbox.east)
+    mid_lat = 0.5 * (bbox.south + bbox.north)
+    return [
+        GeoBBox(bbox.west, bbox.south, mid_lon, mid_lat),
+        GeoBBox(mid_lon, bbox.south, bbox.east, mid_lat),
+        GeoBBox(bbox.west, mid_lat, mid_lon, bbox.north),
+        GeoBBox(mid_lon, mid_lat, bbox.east, bbox.north),
+    ]
+
+
+def _mnrf_ids(layer: int, bbox: GeoBBox, depth: int = 0) -> list:
+    """Object ids in ``bbox``. A failed envelope query is split into four tiles."""
+    params = {
         "geometry": f"{bbox.west},{bbox.south},{bbox.east},{bbox.north}",
         "geometryType": "esriGeometryEnvelope",
         "inSR": 4326,
         "spatialRel": "esriSpatialRelIntersects",
         "returnIdsOnly": "true",
-    }).get("objectIds") or []
+    }
+    try:
+        return _mnrf_query(layer, params, attempts=3 if depth == 0 else 1).get("objectIds") or []
+    except RuntimeError as exc:
+        if depth >= 2:
+            raise
+        ids: list = []
+        seen: set = set()
+        failures = 0
+        tiles = _split_bbox(bbox)
+        for tile in tiles:
+            try:
+                found = _mnrf_ids(layer, tile, depth + 1)
+            except RuntimeError:
+                failures += 1
+                continue
+            for item in found:
+                if item not in seen:
+                    seen.add(item)
+                    ids.append(item)
+        if failures == len(tiles):
+            raise exc
+        return ids
+
+
+def _mnrf_layer(layer: int, bbox: GeoBBox) -> list[dict]:
+    """All features of ``layer`` in ``bbox``; the service fails on large responses, so ids are fetched in batches."""
+    ids = _mnrf_ids(layer, bbox)
     features: list[dict] = []
     pending = [sorted(ids)[i : i + 200] for i in range(0, len(ids), 200)]
     while pending:
@@ -235,6 +417,24 @@ def _mnrf_layer(layer: int, bbox: GeoBBox) -> list[dict]:
     return features
 
 
+def _mnrf_download(bbox: GeoBBox, log) -> tuple[dict, bool]:
+    """Bathymetry features. A failed layer is omitted and the result is not treated as complete."""
+    data = {"lines": [], "points": []}
+    complete = True
+    for key, layer, label in (
+        ("lines", MNRF_LINES, "lines"),
+        ("points", MNRF_POINTS, "points"),
+    ):
+        try:
+            data[key] = _mnrf_layer(layer, bbox)
+        except RuntimeError as exc:
+            complete = False
+            log(f"Lakes: Ontario bathymetry {label} were not downloaded ({exc}).")
+    if not complete:
+        log("Lakes: lake bottoms will be estimated where no Ontario survey is available.")
+    return data, complete
+
+
 def mnrf_samples(bbox: GeoBBox, epsg: int, step_m: float, cache_dir: Path, refresh: bool, log) -> np.ndarray:
     """Depth samples (x, y, depth below water in m, positive) from Ontario MNRF contours and points in ``bbox``."""
     if not MNRF_COVERAGE.intersects(bbox):
@@ -245,9 +445,12 @@ def mnrf_samples(bbox: GeoBBox, epsg: int, step_m: float, cache_dir: Path, refre
         data = json.loads(cache.read_text(encoding="utf-8"))
     else:
         log("Lakes: querying Ontario MNRF bathymetry ...")
-        data = {"lines": _mnrf_layer(MNRF_LINES, bbox), "points": _mnrf_layer(MNRF_POINTS, bbox)}
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(data), encoding="utf-8")
+        data, complete = _mnrf_download(bbox, log)
+        if complete:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(data), encoding="utf-8")
+        elif not data["lines"] and not data["points"]:
+            return np.empty((0, 3))
     src = osr.SpatialReference()
     src.ImportFromEPSG(4326)
     src.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)

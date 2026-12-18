@@ -254,29 +254,44 @@ def build_swf_mesh(
             return False
     progress(8)
 
+    opts = project.options
     inventory = project.output_path / "1_data" / "dams" / "control_structures.geojson"
     lakes_path = project.output_path / "1_data" / "surfaces" / "lakes.geojson"
     groups: list[dict] = []
-    if inventory.is_file() and lakes_path.is_file():
+    if opts.include_lakes and opts.include_dams and inventory.is_file() and lakes_path.is_file():
         try:
             groups = control_lakes(inventory, lakes_path, project.epsg)
         except (OSError, ValueError) as exc:
             warn(f"SWF control-lake matching skipped: {exc}")
-    if not groups and lakes_path.is_file():
+    if opts.include_lakes and not groups and lakes_path.is_file():
         try:
             groups = surface_lakes(lakes_path, project.epsg)
             if groups:
                 log(f"  SWF lakes: {len(groups)} polygon(s) without matched control-stage dams")
         except (OSError, ValueError) as exc:
             warn(f"SWF lake load skipped: {exc}")
+    elif not opts.include_lakes:
+        log("  Lakes are not included.")
     progress(12)
 
     lake_h = float(spec.swf_lake_cell_m)
     dam_h = float(spec.swf_dam_cell_m)
-    lines, stream_h = _ranked_streams(project, spec, log)
+    if opts.include_streams:
+        lines, stream_h = _ranked_streams(project, spec, log)
+    else:
+        lines, stream_h = [], float(spec.swf_stream_cell_m)
+        log("  Streams are not included.")
+    if not opts.include_dams:
+        log("  Dams are not included.")
+    from .manual_dams import manual_crest_lines
+
+    manual = manual_crest_lines(project)
+    if manual:
+        nvert = sum(len(xy) for _name, xy in manual)
+        log(f"  Manual dams: {len(manual)} crest(s), {nvert} digitized vertices")
     progress(15)
-    if not groups and not lines:
-        warn("SWF mesh skipped: need lakes.geojson and/or ranked streams (and optionally dams)")
+    if not groups and not lines and not manual:
+        warn("SWF mesh skipped: need lakes.geojson, ranked streams, and/or a manual dam crest")
         return False
 
     xy = np.asarray(mesh.xy, dtype=float)
@@ -310,6 +325,7 @@ def build_swf_mesh(
         edge_h=edge_h,
         smooth_iterations=int(spec.smoothing_iterations),
         smooth_tolerance_m=float(spec.smoothing_tolerance_m),
+        manual_crests=manual,
         log=log,
         progress=progress,
     )
@@ -368,6 +384,116 @@ def control_lakes(inventory: Path, lakes_path: Path, epsg: int) -> list[dict]:
     return list(groups.values())
 
 
+def _polyline_key(coords) -> tuple:
+    """Rounded coordinates so a crest chain matches the polyline it was copied from."""
+    arr = np.asarray(coords, dtype=float)
+    if arr.ndim != 2 or len(arr) == 0 or arr.shape[1] < 2:
+        return ()
+    return tuple((round(float(x), 3), round(float(y), 3)) for x, y in arr[:, :2])
+
+
+def _pieces_in_polygon(samples: np.ndarray, polygon) -> list[np.ndarray]:
+    """Portions of an open polyline that lie inside ``polygon``, including its boundary."""
+    samples = np.asarray(samples, dtype=float)
+    if len(samples) < 2:
+        return []
+    if polygon is None or polygon.is_empty:
+        return [samples[:, :2]]
+    try:
+        hit = LineString(samples[:, :2]).intersection(polygon)
+    except Exception:
+        return [samples[:, :2]]
+    if hit.is_empty:
+        return []
+    if hit.geom_type == "LineString":
+        geoms = [hit]
+    elif hit.geom_type == "MultiLineString":
+        geoms = list(hit.geoms)
+    elif hit.geom_type == "GeometryCollection":
+        geoms = [g for g in hit.geoms if g.geom_type == "LineString"]
+    else:
+        return []
+    pieces = []
+    for geom in geoms:
+        arr = np.asarray(geom.coords, dtype=float)
+        if len(arr) >= 2:
+            pieces.append(np.ascontiguousarray(arr[:, :2], dtype=float))
+    return pieces
+
+
+def _manual_crest_chains(manual_crests, dam_h: float, polygon) -> list[tuple[str, np.ndarray]]:
+    """Crest vertices, plus samples at ``dam_h`` on longer segments, clipped to the mesh."""
+    from .manual_dams import densify_line
+
+    spacing = max(float(dam_h), 1.0)
+    chains: list[tuple[str, np.ndarray]] = []
+    for item in manual_crests or []:
+        if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[0], str):
+            name, xy = str(item[0]), item[1]
+        else:
+            name, xy = "manual dam", item
+        pts = np.asarray(xy, dtype=float)
+        if pts.ndim != 2 or len(pts) < 2 or pts.shape[1] < 2:
+            continue
+        samples = densify_line(pts[:, :2], spacing)
+        for piece in _pieces_in_polygon(samples, polygon):
+            chains.append((name, piece))
+    return chains
+
+
+def _feature_node_masks(xy, features, dam_polylines=None):
+    """Shore, stream, and manual-dam node masks.
+
+    Open chains are streams unless they are a manual crest. A node that also
+    lies on a ranked stream stays a stream node.
+    """
+    dam_keys = {_polyline_key(p) for p in (dam_polylines or [])}
+    shore_lines = []
+    stream_lines = []
+    dam_lines = []
+    for item in features or []:
+        coords, closed = item[0], bool(item[1])
+        if dam_keys and _polyline_key(coords) in dam_keys:
+            dam_lines.append(coords)
+        elif closed:
+            shore_lines.append(coords)
+        else:
+            stream_lines.append(coords)
+    shore = _nodes_near_polylines(xy, shore_lines, tol=1.0)
+    stream = _nodes_near_polylines(xy, stream_lines, tol=1.0)
+    dam = _nodes_near_polylines(xy, dam_lines, tol=1.0)
+    dam = dam & ~stream
+    return shore, stream, dam
+
+
+def _release_lake_shore_nodes(mesh: Mesh, features, dam_polylines) -> Mesh:
+    """Leave nodes generated on a lake shore unfixed.
+
+    Those samples are held during smoothing, and shore re-embed does not slide
+    or merge them, so they stay at the generated coordinates. Boundary, stream
+    and dam nodes stay fixed.
+    """
+    if mesh is None or len(mesh.xy) == 0 or mesh.triangles is None or len(mesh.triangles) == 0:
+        return mesh
+    shore, stream, dam = _feature_node_masks(mesh.xy, features, dam_polylines)
+    boundary = _boundary_vertex_mask(mesh.xy, mesh.triangles)
+    n = len(mesh.fixed)
+
+    def _fit(mask: np.ndarray) -> np.ndarray:
+        mask = np.asarray(mask, dtype=bool)
+        if len(mask) < n:
+            mask = np.concatenate([mask, np.zeros(n - len(mask), dtype=bool)])
+        return mask[:n]
+
+    release = _fit(shore) & ~_fit(stream) & ~_fit(dam) & ~_fit(boundary)
+    if not np.any(release):
+        return mesh
+    fixed = np.asarray(mesh.fixed, dtype=bool).copy()
+    fixed[release] = False
+    mesh.fixed = fixed
+    return mesh
+
+
 def refine_lakes(
     mesh: Mesh,
     lakes: list[dict],
@@ -378,6 +504,7 @@ def refine_lakes(
     stream_h: float | None = None,
     edge_h: float | None = None,
     extra_fixed: np.ndarray | None = None,
+    manual_crests=None,
     smooth_iterations: int = 10,
     smooth_tolerance_m: float = 0.01,
     log=None,
@@ -386,9 +513,11 @@ def refine_lakes(
     """Build an SWF mesh independent of the GWF triangle skeleton.
 
     Keeps the GWF outer-boundary nodes and constrains shore, dam-crest and stream
-    edges. Free interior nodes come from a graded size-field lattice (not GWF edge
-    midpoints), so after remesh/smooth SWF edges routinely cross former GWF edges
-    away from those features. The regional GWF mesh is not rewritten.
+    edges. Manual dam crests are open chains, like ranked streams: every digitized
+    vertex is a fixed node, and a longer segment is sampled at ``dam_h``. Free
+    interior nodes come from a graded size-field lattice (not GWF edge midpoints),
+    so after remesh/smooth SWF edges routinely cross former GWF edges away from
+    those features. The regional GWF mesh is not rewritten.
     """
     progress = progress or (lambda _pct: None)
     xy = np.asarray(mesh.xy, dtype=float)
@@ -409,6 +538,19 @@ def refine_lakes(
     crests, features, lake_geoms, crest_lines, stream_chains = _collect_swf_features(
         lakes, lines, float(lake_h), float(dam_h), float(stream_h), h_reg, edge_h=shore_h
     )
+    domain = _domain_polygon(xy, _boundary_rings(xy, tris))
+    manual_chains = _manual_crest_chains(manual_crests, float(dam_h), domain)
+    dam_polylines: list[np.ndarray] = []
+    for name, samples in manual_chains:
+        features.append((samples, False))
+        dam_polylines.append(samples)
+        crest_lines.append(LineString(samples))
+        crests.append({"name": str(name), "crest_xy": [[float(x), float(y)] for x, y in samples]})
+    if manual_crests and not manual_chains and log is not None:
+        log("  Manual dam crests lie outside the mesh; no crest nodes were added")
+    elif manual_chains and log is not None:
+        n_pts = sum(len(samples) for _name, samples in manual_chains)
+        log(f"  Manual dam crests: {len(manual_chains)} chain(s), {n_pts} fixed node(s)")
     progress(20)
     if not features:
         locked = _boundary_vertex_mask(xy, tris)
@@ -446,6 +588,7 @@ def refine_lakes(
         progress=progress,
         edge_h=shore_h,
         extra_fixed=extra_fixed,
+        dam_polylines=dam_polylines,
     )
     progress(68)
     if len(out.triangles) and int((~out.fixed).sum()) > 0 and smooth_iterations > 0:
@@ -458,12 +601,14 @@ def refine_lakes(
             tolerance_m=smooth_tolerance_m,
             log=log,
             progress=progress,
+            dam_polylines=dam_polylines,
         )
+    out = _release_lake_shore_nodes(out, features, dam_polylines)
     progress(90)
     if log is not None:
         log(
-            f"  SWF nodes: {int(out.fixed.sum()):,} fixed (boundary/shore/dam/stream), "
-            f"{int((~out.fixed).sum()):,} free"
+            f"  SWF nodes: {int(out.fixed.sum()):,} fixed (boundary/dam/stream), "
+            f"{int((~out.fixed).sum()):,} free; lake shore nodes are not fixed"
         )
     return out, crests
 
@@ -1151,14 +1296,19 @@ class _AdjMesh:
         """Bisect edge ``uv`` at its midpoint."""
         return self._split_edge_at(u, v, 0.5 * (self.xs[u] + self.xs[v]), 0.5 * (self.ys[u] + self.ys[v]))
 
-    def insert(self, x: float, y: float) -> int | None:
-        """Insert ``(x, y)``. A point on an edge splits that edge; one inside splits one triangle."""
+    def insert(self, x: float, y: float, slide: bool = True) -> int | None:
+        """Insert ``(x, y)``. A point on an edge splits that edge; one inside splits one triangle.
+
+        ``slide`` moves a nearby vertex this mesh created onto the sample. Lake
+        shores pass ``slide=False`` so nodes generated around the lake stay put.
+        """
         found = self._near_vertex(x, y, _NODE_TOL)
         if found is not None:
             return found
-        slid = self._try_slide(x, y)
-        if slid is not None:
-            return slid
+        if slide:
+            slid = self._try_slide(x, y)
+            if slid is not None:
+                return slid
         t = self.locate(x, y)
         if t is None:
             return None
@@ -1463,14 +1613,14 @@ class _AdjMesh:
         return xy, tris
 
 
-def _embed_polyline(mesh: _AdjMesh, coords, closed: bool) -> None:
+def _embed_polyline(mesh: _AdjMesh, coords, closed: bool, slide: bool = True) -> None:
     """Insert ``coords`` and force each consecutive pair to be a mesh edge."""
     pts = np.asarray(coords, dtype=float)
     if len(pts) < 2:
         return
     ids: list[int | None] = []
     for p in pts:
-        vid = mesh.insert(float(p[0]), float(p[1]))
+        vid = mesh.insert(float(p[0]), float(p[1]), slide=slide)
         if vid is None:
             ids.append(None)
             continue
@@ -1630,12 +1780,18 @@ def _lock_feature_edges(mesh: _AdjMesh, on_feature: np.ndarray) -> None:
             mesh.lock_floor[key] = mesh.dist(a, b)
 
 
-def _absorb_locked(mesh: _AdjMesh) -> bool:
-    """Pull grading vertices that landed beside a sample onto that sample."""
+def _absorb_locked(mesh: _AdjMesh, skip: np.ndarray | None = None) -> bool:
+    """Pull grading vertices that landed beside a sample onto that sample.
+
+    Vertices marked in ``skip`` are not targets. Lake-shore samples are skipped
+    so nodes generated around a lake are not snapped onto the shore.
+    """
     did = False
     for _ in range(8):
         moved = False
         for s in range(mesh.n_vert):
+            if skip is not None and s < len(skip) and bool(skip[s]):
+                continue
             if not mesh._vertex_locked(s):
                 continue
             if mesh._absorb_nearby(s):
@@ -1722,9 +1878,10 @@ def _collect_swf_features(lakes, lines, lake_h, dam_h, stream_h, h_reg, edge_h=N
             samples = _resample_span(coords, stream_h)
             if len(samples) >= 2:
                 stream_chains.append(samples)
-    # Crest is already part of the shore ring at dam_h (see shoreline_chains).
-    # Do not also constrain an open crest chain: a second, slightly offset sample
+    # An inventory crest is already part of the shore ring at dam_h (see shoreline_chains).
+    # Do not also constrain that face as an open chain: a second, slightly offset sample
     # set forces a ladder of sub-metre edges and fan needles along the dam face.
+    # A digitized manual crest is a different line; refine_lakes adds it as its own chain.
     features: list[tuple[np.ndarray, bool]] = [(c, True) for c in shore_chains] + [
         (c, False) for c in stream_chains
     ]
@@ -1761,6 +1918,7 @@ def _independent_swf_mesh(
     progress=None,
     edge_h=None,
     extra_fixed=None,
+    dam_polylines=None,
 ) -> Mesh:
     """Delaunay mesh: boundary + feature constraints; free nodes from the size field."""
     progress = progress or (lambda _pct: None)
@@ -1793,6 +1951,7 @@ def _independent_swf_mesh(
 
     feature_rings: list[list[int]] = []
     feature_chains: list[tuple[list[int], int]] = []
+    dam_keys = {_polyline_key(p) for p in (dam_polylines or [])}
     for coords, closed in features:
         arr = np.asarray(coords, dtype=float)
         if arr.ndim != 2 or len(arr) < 2:
@@ -1807,7 +1966,9 @@ def _independent_swf_mesh(
         if closed and len(dedup) >= 3:
             feature_rings.append(dedup)
         elif (not closed) and len(dedup) >= 2:
-            feature_chains.append((dedup, 1))
+            # Manual crest chains stay at level 0 so a recovered midpoint is not a stream node.
+            chain_level = 0 if _polyline_key(arr[:, :2]) in dam_keys else 1
+            feature_chains.append((dedup, chain_level))
 
     n_fixed = len(xy)
     polygon = _domain_polygon(xy, rings)
@@ -1846,13 +2007,12 @@ def _independent_swf_mesh(
     fixed[:n_fixed] = True
     source = np.full(len(xy), SOURCES.index("interior"), np.int8)
     source[:n_fixed] = SOURCES.index("boundary")
-    stream_nodes = _nodes_near_polylines(xy, [c for c, closed in features if not closed], tol=1.0)
-    shore_nodes = _nodes_near_polylines(xy, [c for c, closed in features if closed], tol=1.0)
-    source[shore_nodes] = SOURCES.index("user")
+    shore_nodes, stream_nodes, dam_nodes = _feature_node_masks(xy, features, dam_polylines)
+    source[shore_nodes | dam_nodes] = SOURCES.index("user")
     source[stream_nodes] = SOURCES.index("stream")
     if user_ids:
         source[np.asarray(user_ids, dtype=int)] = SOURCES.index("user")
-    fixed = fixed | shore_nodes | stream_nodes
+    fixed = fixed | shore_nodes | stream_nodes | dam_nodes
     level = np.zeros(len(xy), np.int8)
     level[stream_nodes] = 1
     work = Mesh(
@@ -3768,6 +3928,7 @@ def _smooth_swf_mesh(
     tolerance_m: float,
     log=None,
     progress=None,
+    dam_polylines=None,
 ) -> Mesh:
     """Laplacian-smooth free SWF nodes; keep boundary / shore / dam / stream edges."""
     log = log or (lambda _msg: None)
@@ -3834,28 +3995,34 @@ def _smooth_swf_mesh(
     out_tris = np.asarray(smoothed.triangles, dtype=np.int64)
     locked = np.asarray(smoothed.fixed, dtype=bool)
     locked = locked | _boundary_vertex_mask(out_xy, out_tris)
-    stream_nodes = _nodes_near_polylines(out_xy, [c for c, closed in features if not closed], tol=1.0)
-    shore_nodes = _nodes_near_polylines(out_xy, [c for c, closed in features if closed], tol=1.0)
-    locked = locked | shore_nodes | stream_nodes
+    shore_nodes, stream_nodes, dam_nodes = _feature_node_masks(out_xy, features, dam_polylines)
+    locked = locked | shore_nodes | stream_nodes | dam_nodes
     if len(out_tris):
         adj = _AdjMesh(out_xy, out_tris)
         if features:
             log("  Re-embedding shore/crest/stream edges after smooth…")
             for coords, closed in features:
-                _embed_polyline(adj, coords, closed=bool(closed))
-            _absorb_locked(adj)
+                # Closed rings are lake shores. Do not slide nodes generated
+                # around the lake onto those samples. Streams and dam crests still slide.
+                _embed_polyline(adj, coords, closed=bool(closed), slide=not bool(closed))
+            shore_xy = np.column_stack([np.asarray(adj.xs, dtype=float), np.asarray(adj.ys, dtype=float)])
+            shore_hold, _, _ = _feature_node_masks(shore_xy, features, dam_polylines)
+            _absorb_locked(adj, skip=shore_hold)
         # Rebuild feature masks after embed may have added vertices.
         out_xy, out_tris = adj.export()
-        stream_nodes = _nodes_near_polylines(out_xy, [c for c, closed in features if not closed], tol=1.0)
-        shore_nodes = _nodes_near_polylines(out_xy, [c for c, closed in features if closed], tol=1.0)
-        on_feature = np.asarray(shore_nodes | stream_nodes, dtype=bool)
+        shore_nodes, stream_nodes, dam_nodes = _feature_node_masks(out_xy, features, dam_polylines)
+        on_feature = np.asarray(shore_nodes | stream_nodes | dam_nodes, dtype=bool)
         if len(on_feature) < adj.n_vert:
             on_feature = np.concatenate(
                 [on_feature, np.zeros(adj.n_vert - len(on_feature), dtype=bool)]
             )
+        # Merge packed stream and dam samples only. Lake-shore nodes stay where generated.
+        pack = np.asarray(stream_nodes | dam_nodes, dtype=bool)
+        if len(pack) < adj.n_vert:
+            pack = np.concatenate([pack, np.zeros(adj.n_vert - len(pack), dtype=bool)])
         feat_sep = max(8.0, 0.4 * float(spacing))
         for _ in range(8):
-            if not _collapse_short_feature(adj, on_feature, feat_sep):
+            if not _collapse_short_feature(adj, pack, feat_sep):
                 break
         _lock_feature_edges(adj, on_feature)
         # Flip / collapse only. Midpoint Steiner splits on soft shore angles
@@ -3863,7 +4030,7 @@ def _smooth_swf_mesh(
         for _ in range(6):
             repaired = _repair_skinny(adj)
             collapsed = _collapse_short_free(adj)
-            packed = _collapse_short_feature(adj, on_feature, feat_sep)
+            packed = _collapse_short_feature(adj, pack, feat_sep)
             if packed:
                 _lock_feature_edges(adj, on_feature)
             if not repaired and not collapsed and not packed:
@@ -3877,9 +4044,8 @@ def _smooth_swf_mesh(
         if len(locked) < adj.n_vert:
             locked = np.concatenate([locked, np.ones(adj.n_vert - len(locked), dtype=bool)])
         locked = locked | _boundary_vertex_mask(out_xy, out_tris)
-        stream_nodes = _nodes_near_polylines(out_xy, [c for c, closed in features if not closed], tol=1.0)
-        shore_nodes = _nodes_near_polylines(out_xy, [c for c, closed in features if closed], tol=1.0)
-        locked = locked | shore_nodes | stream_nodes
+        shore_nodes, stream_nodes, dam_nodes = _feature_node_masks(out_xy, features, dam_polylines)
+        locked = locked | shore_nodes | stream_nodes | dam_nodes
         for a, b in adj.lock_floor:
             if 0 <= a < adj.n_vert:
                 locked[a] = True
@@ -3905,11 +4071,10 @@ def _smooth_swf_mesh(
         out_xy, out_tris, locked = _compact(out_xy, out_tris, locked)
     source = np.full(len(out_xy), SOURCES.index("interior"), np.int8)
     source[locked] = SOURCES.index("boundary")
-    stream_nodes = _nodes_near_polylines(out_xy, [c for c, closed in features if not closed], tol=1.0)
-    shore_nodes = _nodes_near_polylines(out_xy, [c for c, closed in features if closed], tol=1.0)
-    source[shore_nodes] = SOURCES.index("user")
+    shore_nodes, stream_nodes, dam_nodes = _feature_node_masks(out_xy, features, dam_polylines)
+    source[shore_nodes | dam_nodes] = SOURCES.index("user")
     source[stream_nodes] = SOURCES.index("stream")
-    locked = locked | shore_nodes | stream_nodes
+    locked = locked | shore_nodes | stream_nodes | dam_nodes
     out_tris, n_sealed = _seal_missing_faces(out_xy, out_tris)
     if n_sealed:
         log(f"  Restored {n_sealed} triangle(s) dropped by a topology edit")

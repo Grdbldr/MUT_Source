@@ -82,6 +82,28 @@ A drain boundary condition allows water to leave the domain when the cell head i
 
 \subsubsection{\swf\ Domain (drain return)}
 \index{Boundary conditions ! drain return}
+The dam name is optional. It is the zone title in the build scatter file. When any drain return is named, it is also the volumetric-budget label for that dam.
+
+\ins{drain return name}
+    {
+        \squish
+        \begin{enumerate}
+        \item \str{Name}  Dam name. Spaces are allowed.
+        \end{enumerate}
+          The name applies only to the next {\sf swf drain return}, then it is cleared. A drain return with no name still builds.
+          The budget label is the name with spaces and hyphens replaced by underscores, cut at 16 characters. \texttt{Laurel Creek Dam} becomes \texttt{Laurel\_Creek\_Dam}. \mut\ warns when a name is cut. Two names that produce the same label are an error. The full name remains the scatter-file zone title.
+    }
+
+\ins{drain return elevation}
+    {
+        \squish
+        \begin{enumerate}
+        \item \str{Name}  Dam name already given by {\sf drain return name}. Spaces are allowed.
+        \item \rnum{Elev} [$L$]  Drain elevation for the stress period just defined.
+        \end{enumerate}
+          The instruction must follow a stress period, and the name must already be a drain return. \mut\ writes a new drain list for every stress period. A dam with no elevation for a period keeps the elevation from {\sf swf drain return}. A model with no {\sf drain return elevation} lines still writes one list and reuses it.
+    }
+
 \ins{swf drain return}
     {
         \squish
@@ -92,6 +114,8 @@ A drain boundary condition allows water to leave the domain when the cell head i
         \item \rnum{RFPROP} [$-$]  Fraction of the drain outflow returned to the recipient cell (must be between 0 and 1; use 1 for full return).
         \end{enumerate}
           Applies to the currently chosen \swf\ cells (each is a DRT sink).  \mut\ writes a \texttt{.drt} file with the \texttt{RETURNFLOW} option and registers package type \texttt{DRT} in the name file.  Global node numbers include the \gwf\ and \cln\ cell offsets so the recipient may be any domain node that \mfus\ accepts in \texttt{NEQS}.
+          The build scatter file \fpath{*\_DRT.tecplot.dat} has one zone per dam. The zone title is the dam name. Each zone is numeric, with \texttt{Role} 1 on the drain cells and \texttt{Role} 2 on that dam's recipient cell. A comment of the form \texttt{! Dam: name} is kept as the name for the next drain return.
+          When at least one drain return is named, \mut\ writes the zone id as an extra column on each \texttt{.drt} row and a \texttt{.drtzone} map file (NAM type \texttt{DRTZ}). \mfus\ then prints one IN/OUT line per label instead of a single \texttt{DRAINS (DRT)} line, and saves one cell-by-cell record per label. The sink outflow and the recipient return stay on that dam, so each reservoir has its own OUT (release) and IN (return). A drain with no name stays in \texttt{DRAINS (DRT)}. The zone terms sum to that single term. A model with no drain-return names writes the same \texttt{.drt} file as before.
     }
 
 \subsection{Specified Flux (Wells)}

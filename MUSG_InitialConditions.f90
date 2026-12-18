@@ -11,7 +11,7 @@ module MUSG_InitialConditions
     use GeneralRoutines, only: MAX_INST, MAX_STR, Msg, ErrMsg, WarnMsg, TmpSTR, FMT_R8, UnitsOfLength, status, LwrCse
     use GeneralRoutines, only: OpenAscii, FreeUnit, LengthConverter
     use ErrorHandling, only: ERR_INVALID_INPUT, HandleError
-    use MUSG_Core, only: ModflowDomain, ModflowProject
+    use MUSG_Core, only: ModflowDomain, ModflowProject, cell
     use Materials, only: UnsaturatedFunctionType
     
     implicit none
@@ -19,6 +19,7 @@ module MUSG_InitialConditions
     
     public :: InitialHeadFromCSVFile, GWFInitialHeadFromTecplotFile
     public :: GWFInitialHeadEqualsSurfaceElevation, CLNInitialHeadEqualsSurfaceElevation, InitialHeadFunctionOfZtoGWF
+    public :: CLNInitialHeadEqualsNearestGWFCell
     public :: InitialHeadFromDepthSatToGWF, SWFInitialHeadFromTecplotFile
     public :: myMOD  ! Also used in Modflow_USG.f90
 
@@ -310,6 +311,80 @@ module MUSG_InitialConditions
 
     end subroutine CLNInitialHeadEqualsSurfaceElevation
     
+    !----------------------------------------------------------------------
+    subroutine CLNInitialHeadEqualsNearestGWFCell(Modflow)
+        ! Each CLN cell takes StartingHeads from the nearest GWF cell.
+        ! Nearest is the smallest 3D distance. A tie keeps the lowest GWF index.
+        ! The assigned value is that GWF cell's StartingHeads.
+        implicit none
+        type(ModflowProject), intent(inout) :: Modflow
+
+        integer(i4) :: i, j, jbest
+        real(dp) :: dx, dy, dz, d2, d2min, zcln
+
+        call Msg('CLN initial head equals nearest GWF cell')
+
+        if (.not. allocated(Modflow%CLN%cell)) then
+            call Msg('CLN: no CLN cells; cannot set nearest-GWF initial heads.')
+            return
+        end if
+        if (Modflow%CLN%nCells < 1) then
+            call Msg('CLN: no CLN cells; cannot set nearest-GWF initial heads.')
+            return
+        end if
+        if (.not. allocated(Modflow%GWF%cell)) then
+            call Msg('CLN: GWF has no cells; cannot set nearest-GWF initial heads.')
+            return
+        end if
+        if (Modflow%GWF%nCells < 1) then
+            call Msg('CLN: GWF has no cells; cannot set nearest-GWF initial heads.')
+            return
+        end if
+
+        do i = 1, Modflow%CLN%nCells
+            zcln = CellZForNearest(Modflow%CLN%cell(i))
+            d2min = 1.0d300
+            jbest = 1
+            do j = 1, Modflow%GWF%nCells
+                dx = Modflow%CLN%cell(i)%x - Modflow%GWF%cell(j)%x
+                dy = Modflow%CLN%cell(i)%y - Modflow%GWF%cell(j)%y
+                dz = zcln - CellZForNearest(Modflow%GWF%cell(j))
+                d2 = dx * dx + dy * dy + dz * dz
+                if (d2 < d2min) then
+                    d2min = d2
+                    jbest = j
+                end if
+            end do
+            Modflow%CLN%cell(i)%StartingHeads = Modflow%GWF%cell(jbest)%StartingHeads
+        end do
+
+        do i = 1, min(10, Modflow%CLN%nCells)
+            write(TmpSTR,'(a,i5,a,'//FMT_R8//')') ' CLN starting head cell ', i, ': ', Modflow%CLN%cell(i)%StartingHeads
+            call Msg(trim(TmpSTR))
+        end do
+    end subroutine CLNInitialHeadEqualsNearestGWFCell
+
+    !----------------------------------------------------------------------
+    function CellZForNearest(c) result(zz)
+        ! Vertical coordinate for the nearest-cell search.
+        ! cell%z is the stored coordinate: node elevation for nodal control
+        ! volumes, element centroid otherwise (see MUSG_Mesh). -999 means that
+        ! coordinate was never set. An unset z uses the cell centre
+        ! (Top+Bottom)/2 when Top and Bottom differ, and Top otherwise.
+        implicit none
+        type(cell), intent(in) :: c
+        real(dp) :: zz
+        real(dp), parameter :: UNSET_Z = -999.0_dp
+
+        if (abs(c%z - UNSET_Z) > 1.0d-3) then
+            zz = c%z
+        else if (abs(c%Top - c%Bottom) > 0.0_dp) then
+            zz = 0.5_dp * (c%Top + c%Bottom)
+        else
+            zz = c%Top
+        end if
+    end function CellZForNearest
+
     !----------------------------------------------------------------------
     subroutine CLN_SurfaceTopFromNearestGWFColumn(Modflow, iCLN, nd)
         implicit none

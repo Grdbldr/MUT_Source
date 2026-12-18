@@ -891,6 +891,9 @@ For the \cln\ domain, an equivalent instruction is also available:
 \ins{cln initial head equals surface elevation}
     {For each \cln\ cell, the initial head is set to the land-surface elevation of the corresponding \gwf\ column (top of the shallowest layer in that column), using the same column convention as \texttt{gwf initial head equals surface elevation}. If \cln--\gwf\ connection data is already available, the maximum of those column surface elevations is used for that cell; otherwise the \gwf\ top-layer cell nearest in XY is used.}
 
+\ins{cln initial head equals nearest gwf cell}
+    {For each \cln\ cell, the initial head is copied from the starting head of the nearest \gwf\ cell. Nearest is the smallest three-dimensional distance from the \cln\ cell $(x,y,z)$ to a \gwf\ cell $(x,y,z)$. The \gwf\ elevation in that distance is the cell's stored $z$: the node elevation when the mesh uses nodal control volumes, and the element centroid otherwise. When that elevation is unset ($-999$), the search uses the centre of the cell top and bottom when those elevations differ, and the cell top otherwise. A tie keeps the lowest \gwf\ cell index. The instruction applies to every \cln\ cell. The QGIS surface initial-head option writes it after {\sf gwf initial head equals surface elevation} when a \cln\ domain is included, so the copied heads are the land-surface heads.}
+
 To assign a linearly varying head that is a function of $z$ (i.e.\ depth or elevation), use this instruction:
 \ins{gwf initial head function of z}
     {

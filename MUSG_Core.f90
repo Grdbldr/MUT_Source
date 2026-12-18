@@ -154,6 +154,7 @@ module MUSG_Core
         real(dp), allocatable :: DrainReturnConductance(:)
         integer(i4), allocatable :: DrainReturnRecipient(:)  ! local cell index in this domain
         real(dp), allocatable :: DrainReturnFraction(:)      ! RFPROP in [0,1]
+        integer(i4), allocatable :: DrainReturnNameID(:)     ! index into ModflowProject%DRTName (0=unnamed)
 
         integer(i4) :: nWELCells=0        
         real(dp), allocatable :: PumpingRate(:)  ! WEL assigned Pumping Rate value
@@ -213,6 +214,7 @@ module MUSG_Core
         real(sp), allocatable :: Cbb_GWF(:,:)
         real(sp), allocatable :: Cbb_SWBC(:,:)
         real(sp), allocatable :: Cbb_SWBCZone(:,:,:)  ! per named SWBC zone (cell, time, zone)
+        real(sp), allocatable :: Cbb_DRTZone(:,:,:)   ! per named drain-return zone (cell, time, zone)
 
         real(sp), allocatable :: laycbd(:)
 
@@ -457,6 +459,18 @@ module MUSG_Core
         integer(i4) :: nSWBCZones=0
         integer(i4) :: PendingSWBCZoneID=0
         character(16) :: SWBCZoneName(100)
+
+        ! Drain-return dam names for the build scatter file. The pending name applies to the next drain return.
+        integer(i4) :: nDRTNames=0
+        character(MAX_LBL) :: PendingDRTName=' '
+        character(MAX_LBL) :: DRTName(100)=' '
+        character(16) :: DRTZoneLabel(100)=' '
+        ! Per-stress-period drain elevation overrides (drain return elevation).
+        logical :: DRTElevByPeriod=.false.
+        integer(i4) :: nDRTElev=0
+        integer(i4), allocatable :: DRTElevPeriod(:)
+        integer(i4), allocatable :: DRTElevNameID(:)
+        real(dp), allocatable :: DRTElevValue(:)
         character(128) :: FNameSWBCZONE
         integer(i4) :: iSWBCZONE=0
 
@@ -597,6 +611,8 @@ module MUSG_Core
         ! DRT file (Drain Return)
         character(128) :: FNameDRT
         integer(i4) :: iDRT = 0
+        character(128) :: FNameDRTZONE
+        integer(i4) :: iDRTZONE = 0
 
         ! QRT file
         integer(i4) :: iQRT

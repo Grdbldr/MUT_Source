@@ -18,7 +18,7 @@ from .bathymetry import apply_bathymetry, lake_stats, write_lakes
 from .boundary import boundary_area_km2, contains_point
 from .climate import retrieve_climate
 from .dams import reservoir_dams
-from .flows import retrieve_flows
+from .flows import inventory_area_gauges, list_area_stations, retrieve_flows
 from .raster import fill_small_gaps, hillshade, polygon_mask, read_array, write_array
 from .report import write_report
 
@@ -43,13 +43,23 @@ class PipelineResult:
 class Fetcher:
     """Fills grids from local files and enabled download providers, recording each source used."""
 
-    def __init__(self, project, api_keys=None, log=print, progress=None, is_canceled=None, refresh=False) -> None:
+    def __init__(
+        self,
+        project,
+        api_keys=None,
+        log=print,
+        progress=None,
+        is_canceled=None,
+        refresh=False,
+        area_discharge=False,
+    ) -> None:
         self.project: Project = project
         self.api_keys = api_keys or {}
         self.log = log
         self.progress = progress or (lambda pct: None)
         self.is_canceled = is_canceled or (lambda: False)
         self.refresh = refresh
+        self.area_discharge = area_discharge
         self.result = PipelineResult()
         enabled = project.providers or default_provider_ids(project, self.api_keys)
         self.enabled = [p for p in PROVIDERS if p.id in enabled]
@@ -178,9 +188,9 @@ class Fetcher:
         self.result.stats["dams"] = found.stats()
         self.result.records.extend(found.records)
 
-    def climate(self, grid: Grid) -> None:
+    def climate(self, grid: Grid, force: bool = False) -> None:
         """Domain-mean precip, temperature and PET for the regional area (Daymet → Open-Meteo)."""
-        if not self.project.options.climate_retrieval:
+        if not force and not self.project.options.climate_retrieval:
             self.log("Climate: retrieval is off (climate_retrieval: false)")
             return
         try:
@@ -195,10 +205,13 @@ class Fetcher:
             self.warn(text)
         self.result.stats["climate"] = found.stats()
         self.result.records.extend(found.records)
+        from .climate import climate_dir
 
-    def flows(self) -> None:
-        """Discharge gauges near level-1 outlets (ECCC → USGS)."""
-        if not self.project.options.climate_retrieval:
+        self.log(f"Climate: files in {climate_dir(self.project)}")
+
+    def flows(self, force: bool = False) -> None:
+        """Discharge gauges near level-1 outlets (ECCC, then USGS, then K-water in South Korea)."""
+        if not force and not self.project.options.climate_retrieval:
             return
         try:
             found = retrieve_flows(self.project, self.log, self.refresh, self.is_canceled)
@@ -213,6 +226,29 @@ class Fetcher:
         self.result.stats["flows"] = found.stats()
         self.result.records.extend(found.records)
 
+    def area_discharge_records(self) -> None:
+        """Daily discharge for the stations already listed inside the rough area."""
+        try:
+            stations = list_area_stations(self.project, self.log, self.refresh, self.is_canceled)
+            payload = inventory_area_gauges(
+                self.project,
+                stations,
+                download_daily=True,
+                log=self.log,
+                refresh=self.refresh,
+                is_canceled=self.is_canceled,
+            )
+        except InterruptedError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self.warn(f"Rough-area gauge discharge failed: {exc}")
+            self.result.stats["area_gauges"] = {"error": str(exc)}
+            return
+        self.result.stats["area_gauges"] = {
+            "station_count": payload.get("station_count", 0),
+            "with_discharge": payload.get("with_discharge", 0),
+        }
+
     def ground_dems(self) -> tuple[list[Path], list[Path]]:
         """Local ground DEMs split into (fine, coarse) by pixel size."""
         project = self.project
@@ -222,7 +258,11 @@ class Fetcher:
 
 
 class _Runner(Fetcher):
-    def run(self, allow_large_grid: bool = False) -> PipelineResult:
+    def run(self, allow_large_grid: bool = False, parts: set[str] | None = None) -> PipelineResult:
+        if parts is None:
+            parts = parts_for("everything")
+        else:
+            parts = set(parts)
         project = self.project
         regional = project.regional_grid()
         self.log(f"Project '{project.name}', CRS EPSG:{project.epsg}")
@@ -244,22 +284,79 @@ class _Runner(Fetcher):
             if not contains_point(boundary, project.lat, project.lon):
                 self.warn("The project location lies outside the model boundary.")
 
-        fine_local, coarse_local = self.ground_dems()
+        # The climate checkbox gates climate and outlet flows only for the full gather.
+        force = parts != parts_for("everything")
+        bottom = None
+        if "surfaces" in parts:
+            fine_local, coarse_local = self.ground_dems()
+            self.progress(5)
+            # Warp order: fine local DEMs last, so where both exist the fine DEM (averaged to the regional cell) wins.
+            ground = coarse_local + fine_local
+            online = "fine" if regional.res <= project.options.fine_threshold_m else "coarse"
+            local = [LocalFiles(online, "ground_dem", ground, project.lat)] if ground else []
+            top = self.accumulate(online, self.chain(online, local), regional)
+            self.progress(50)
 
-        self.progress(5)
-        # Warp order: fine local DEMs last, so where both exist the fine DEM (averaged to the regional cell) wins.
-        ground = coarse_local + fine_local
-        local = [LocalFiles("coarse", "ground_dem", ground, project.lat)] if ground else []
-        top = self.accumulate("coarse", self.chain("coarse", local), regional)
-        self.progress(50)
+            if top is None:
+                self.warn("No ground-surface data found for this location; nothing written.")
+                if "gauges" in parts and self.area_discharge and self.project.rough_area_file:
+                    self.area_discharge_records()
+                if "streams" in parts or "dams" in parts:
+                    self.area_inventories(streams="streams" in parts, dams="dams" in parts)
+                self.result.ok = False
+                return self.finish(regional)
 
-        if top is None:
-            self.warn("No ground-surface data found for this location; nothing written.")
+            top = fill_small_gaps(top, regional, 3, self.is_canceled)
+            self.result.outputs["ground_top"] = write_array(
+                surfaces / "ground_top.tif", top, regional, "ground surface (m)"
+            )
+            self.progress(70)
+
+            bottom = self.bedrock(top, regional)
+            self.progress(90)
+            if bottom is not None:
+                self.result.outputs["bedrock_bottom"] = write_array(surfaces / "bedrock_bottom.tif", bottom, regional, "bedrock surface (m)")
+                thick = top - bottom
+                self.result.outputs["surficial_thickness"] = write_array(
+                    surfaces / "surficial_thickness.tif", thick, regional, "surficial layer thickness (m)"
+                )
+            else:
+                self.warn("No bedrock surface found; bedrock_bottom.tif and surficial_thickness.tif were not written.")
+
+        if "lakes" in parts:
+            self._lower_lakes(regional)
+
+        self.progress(92)
+        self._rest(parts, regional, force)
+        if "surfaces" in parts:
+            bath = self.result.stats.get("bathymetry")
+            lake_error = isinstance(bath, dict) and bool(bath.get("error"))
+            self.result.ok = bottom is not None and not lake_error
             return self.finish(regional)
+        self.result.ok = not any(isinstance(v, dict) and v.get("error") for v in self.result.stats.values())
+        self.progress(100)
+        self.log("Done." if self.result.ok else "Finished with errors; see the log.")
+        return self.result
 
-        top = fill_small_gaps(top, regional, 3, self.is_canceled)
+    def _lower_lakes(self, regional: Grid) -> None:
+        """Bathymetry correction of an existing ground surface. The DEM file is rewritten."""
+        project = self.project
+        surfaces = project.surfaces_dir
+        path = surfaces / "ground_top.tif"
+        if not path.is_file():
+            self.warn("Lakes: download the ground surface first.")
+            self.result.stats["bathymetry"] = {"error": "ground surface missing"}
+            return
+        dem = read_array(path)
+        if dem.shape != (regional.height, regional.width):
+            self.warn(
+                "Lakes: the ground surface grid does not match the current resolution. "
+                "Download the ground surface again."
+            )
+            self.result.stats["bathymetry"] = {"error": "grid mismatch"}
+            return
         top, lake_outputs = self.lakes(
-            top,
+            dem,
             regional,
             {
                 "water_surface": surfaces / "ground_top_water_surface.tif",
@@ -268,28 +365,61 @@ class _Runner(Fetcher):
             },
             "ground_top",
         )
-        self.result.outputs["ground_top"] = write_array(surfaces / "ground_top.tif", top, regional, "ground surface (m)")
+        self.result.outputs["ground_top"] = write_array(path, top, regional, "ground surface (m)")
         self.result.outputs.update(lake_outputs)
-        self.progress(70)
 
-        bottom = self.bedrock(top, regional)
-        self.progress(90)
-        if bottom is not None:
-            self.result.outputs["bedrock_bottom"] = write_array(surfaces / "bedrock_bottom.tif", bottom, regional, "bedrock surface (m)")
-            thick = top - bottom
-            self.result.outputs["surficial_thickness"] = write_array(
-                surfaces / "surficial_thickness.tif", thick, regional, "surficial layer thickness (m)"
-            )
-        else:
-            self.warn("No bedrock surface found; bedrock_bottom.tif and surficial_thickness.tif were not written.")
-
-        self.progress(92)
-        self.climate(regional)
+    def _rest(self, parts: set[str], regional: Grid, force: bool) -> None:
+        """Climate, flows, area gauges, streams, and dams. Skipped when that part was not requested."""
+        if "climate" in parts:
+            self.climate(regional, force=force)
         self.progress(96)
-        self.flows()
+        if "flows" in parts:
+            self.flows(force=force)
+        if "gauges" in parts and self.area_discharge and self.project.rough_area_file:
+            self.area_discharge_records()
+        if "streams" in parts or "dams" in parts:
+            self.area_inventories(streams="streams" in parts, dams="dams" in parts)
 
-        self.result.ok = bottom is not None
-        return self.finish(regional)
+    def area_inventories(self, streams: bool = True, dams: bool = True) -> None:
+        """Unranked streams and control structures for the region of interest (or the model boundary)."""
+        project = self.project
+        outline = None
+        if project.rough_area_file and Path(project.rough_area_file).is_file():
+            outline = Path(project.rough_area_file)
+        elif project.has_boundary and project.boundary_file and Path(project.boundary_file).is_file():
+            outline = Path(project.boundary_file)
+        if outline is None:
+            self.log("Streams and control structures: no region of interest yet")
+            return
+        if streams:
+            try:
+                from .streams import download_raw_streams
+
+                path = download_raw_streams(project, outline, self.log, self.refresh, self.is_canceled)
+                if path is not None:
+                    self.result.stats["raw_streams"] = {"path": str(path)}
+            except InterruptedError:
+                raise
+            except Exception as exc:  # noqa: BLE001 (the surfaces are already written)
+                self.warn(f"Stream download failed: {exc}")
+                self.result.stats["raw_streams"] = {"error": str(exc)}
+        if dams:
+            try:
+                from .dams import search_control_structures
+
+                found = search_control_structures(
+                    project, self.log, self.refresh, self.is_canceled, outline=outline
+                )
+                self.result.stats["control_structures"] = {
+                    "count": len(found.dams),
+                    "geojson": str(found.geojson_path),
+                }
+                self.result.records.extend(found.records)
+            except InterruptedError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self.warn(f"Control-structure download failed: {exc}")
+                self.result.stats["control_structures"] = {"error": str(exc)}
 
     def bedrock(self, top: np.ndarray, regional: Grid) -> np.ndarray | None:
         project = self.project
@@ -396,6 +526,26 @@ def output_stats(result: PipelineResult) -> None:
             }
 
 
+def parts_for(choice: str) -> set[str]:
+    """Pieces of the conceptual download selected by a Conceptual Model page or ``--component``."""
+    key = (choice or "everything").strip().lower()
+    table = {
+        "everything": {"surfaces", "lakes", "climate", "flows", "gauges", "streams", "dams"},
+        "gauges": {"gauges", "flows"},
+        "climate": {"climate"},
+        "streams": {"streams"},
+        "streams_gauges": {"streams", "gauges", "flows"},
+        "dams": {"dams"},
+        "lakes": {"lakes"},
+        "surfaces": {"surfaces"},
+    }
+    try:
+        return set(table[key])
+    except KeyError:
+        known = ", ".join(table)
+        raise ValueError(f"Unknown download component '{choice}'. Choose one of: {known}") from None
+
+
 def run_pipeline(
     project: Project,
     api_keys: dict | None = None,
@@ -404,10 +554,17 @@ def run_pipeline(
     is_canceled: Callable[[], bool] | None = None,
     refresh: bool = False,
     allow_large_grid: bool = False,
+    area_discharge: bool = False,
+    component: str = "everything",
 ) -> PipelineResult:
-    """Fetch or reuse data and write the surface GeoTIFFs, sources.json and the Markdown report.
+    """Fetch or reuse data and write the requested conceptual pieces.
+
+    ``everything`` and ``surfaces`` also write ``sources.json`` and the Markdown report.
+    The other components leave an existing report in place.
 
     Raises ``GridTooLargeError`` (before any download) when the regional grid exceeds ``MAX_GRID_CELLS`` unless
     ``allow_large_grid``; ``InterruptedError`` when ``is_canceled()`` becomes true.
     """
-    return _Runner(project, api_keys, log, progress, is_canceled, refresh).run(allow_large_grid)
+    return _Runner(project, api_keys, log, progress, is_canceled, refresh, area_discharge).run(
+        allow_large_grid, parts_for(component)
+    )

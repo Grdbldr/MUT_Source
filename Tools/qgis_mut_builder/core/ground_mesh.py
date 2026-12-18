@@ -4,6 +4,8 @@ Boundary and interior targets set the regional spacing. Rivers, lakes, lake edge
 and dams are constrained on that same triangulation, so the two domains are
 coincident at ground surface (no separate ``2_mesh/<slug>_swf`` grid).
 Observation points and water wells already saved for the project are fixed nodes.
+A manual dam crest, when dams are included, is pinned the same way as a ranked
+stream: every digitized vertex is a fixed node in the triangulation.
 """
 
 from __future__ import annotations
@@ -69,22 +71,31 @@ def _feature_inputs(project: Project, spec: MeshSpec, log):
     """Lake groups and ranked stream lines for the size field. Either list may be empty."""
     from .swf_refine import _ranked_streams, control_lakes, surface_lakes
 
+    opts = project.options
     inventory = project.output_path / "1_data" / "dams" / "control_structures.geojson"
     lakes_path = project.output_path / "1_data" / "surfaces" / "lakes.geojson"
     groups: list[dict] = []
-    if inventory.is_file() and lakes_path.is_file():
+    if opts.include_lakes and opts.include_dams and inventory.is_file() and lakes_path.is_file():
         try:
             groups = control_lakes(inventory, lakes_path, project.epsg)
         except (OSError, ValueError) as exc:
             log(f"  Control-lake matching skipped: {exc}")
-    if not groups and lakes_path.is_file():
+    if opts.include_lakes and not groups and lakes_path.is_file():
         try:
             groups = surface_lakes(lakes_path, project.epsg)
             if groups:
                 log(f"  Lakes: {len(groups)} polygon(s)")
         except (OSError, ValueError) as exc:
             log(f"  Lake load skipped: {exc}")
-    lines, stream_h = _ranked_streams(project, spec, log)
+    elif not opts.include_lakes:
+        log("  Lakes are not included.")
+    if opts.include_streams:
+        lines, stream_h = _ranked_streams(project, spec, log)
+    else:
+        lines, stream_h = [], float(spec.swf_stream_cell_m)
+        log("  Streams are not included.")
+    if not opts.include_dams:
+        log("  Dams are not included.")
     return groups, lines, stream_h
 
 
@@ -130,8 +141,14 @@ def build_ground_surface_mesh(
         raise InterruptedError("Run canceled")
 
     groups, lines, _stream_h = _feature_inputs(project, spec, log)
-    if not groups and not lines:
-        log("  No lakes or ranked streams; boundary and interior spacing only.")
+    from .manual_dams import manual_crest_lines
+
+    manual = manual_crest_lines(project)
+    if manual:
+        nvert = sum(len(xy) for _name, xy in manual)
+        log(f"  Manual dams: {len(manual)} crest(s), {nvert} digitized vertices")
+    if not groups and not lines and not manual:
+        log("  No lakes, ranked streams, or manual dam crests; boundary and interior spacing only.")
         _warn_open_faces(result.mesh, result, log)
         spec.coincident_surface = True
         spec.status = "built"
@@ -155,6 +172,7 @@ def build_ground_surface_mesh(
         extra_fixed=user if len(user) else None,
         smooth_iterations=int(spec.smoothing_iterations),
         smooth_tolerance_m=float(spec.smoothing_tolerance_m),
+        manual_crests=manual,
         log=log,
         progress=lambda pct: progress(40.0 + 0.45 * float(pct)),
     )

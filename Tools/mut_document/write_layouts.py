@@ -1325,13 +1325,14 @@ def _extra_post_files(inv: ArtifactInventory, domain: str) -> list[tuple[str, Pa
     return found
 
 
-_SCATTER_ORDER = ("CELLS", "CHD", "RCH", "SWBC", "DRN", "WEL", "OBS_SCATTER")
+_SCATTER_ORDER = ("CELLS", "CHD", "RCH", "SWBC", "DRN", "DRT", "WEL", "OBS_SCATTER")
 _SCATTER_STYLE = {
     "CELLS": ("Custom26", 0.5),
     "CHD": ("Blue", 1.0),
     "RCH": ("Cyan", 1.0),
     "SWBC": ("Custom8", 1.0),
     "DRN": ("Custom11", 1.0),
+    "DRT": ("Green", 1.0),
     "WEL": ("Magenta", 1.0),
     "OBS_SCATTER": ("Red", 1.0),
 }

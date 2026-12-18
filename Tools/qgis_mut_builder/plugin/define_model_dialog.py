@@ -1,26 +1,23 @@
-"""One Define Model window whose pages follow Chapter 3 of the User's Guide."""
+"""Conceptual Model and Numerical model sessions. Each window shows one step."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from qgis.gui import QgsFileWidget
+from qgis.core import QgsProject
 from qgis.PyQt.QtCore import QEvent, QObject, Qt
 from qgis.PyQt.QtWidgets import (
     QAbstractSpinBox,
+    QApplication,
     QComboBox,
     QDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
-    QSplitter,
     QStackedWidget,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -38,48 +35,12 @@ from ..core.mut_build import (
     SURFICIAL_SUBLAYERS,
 )
 from .build_dialog import BuildMutDialog
-from .chapter3 import Heading, children, sections
 from .focus_dialog import FocusAreaDialog
 from .ground_mesh_dialog import GroundMeshDialog
 from .observations_dialog import ObservationsDialog
 from .streams_dialog import StreamsDialog
 from .wells_dialog import WellsDialog
 from .wizard import ModelBuilderWizard, _select_unit, suggest_unsaved_project_save
-
-# Notes shown on a heading. Flag notes are the folded controls the chapter does not describe.
-_FLAG_IDS = frozenset({"gwf_top", "gwf_initial", "bc_rch"})
-
-# Plugin-only rows under Defining the Template Mesh. Not Chapter 3 headings.
-_TEMPLATE_TASKS = (
-    ("template_boundary", "Boundary"),
-    ("template_mesh_build", "Mesh"),
-    ("template_rivers", "Rivers and streams"),
-    ("template_lakes", "Lakes and dams"),
-    ("template_smooth", "Smoothing"),
-)
-_PAGE_ROLE = Qt.ItemDataRole.UserRole
-_SECTION_ROLE = Qt.ItemDataRole.UserRole + 1
-# Mesh build, Find streams, and Find dams share this progress bar and log.
-_MESH_ACTIVITY = frozenset({"template_mesh_build", "template_rivers", "template_lakes"})
-
-
-def _flag(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setStyleSheet("QLabel { background: #fff4d6; border: 1px solid #e0c36a; padding: 4px; }")
-    return label
-
-
-def _adopt(layout: QVBoxLayout, widget: QWidget) -> None:
-    """Reparent ``widget`` onto ``layout`` and keep it visible.
-
-    Hide before dropping the parent so a visible child does not become a window.
-    """
-    widget.hide()
-    widget.setParent(None)
-    layout.addWidget(widget)
-    widget.show()
-
 
 def _note(text: str) -> QLabel:
     label = QLabel(text)
@@ -98,26 +59,39 @@ def _move_row(
     ``QFormLayout.takeRow`` frees the row when the result is released. Under the
     PyQt shipped with QGIS that deletes the widget, and the next use is an
     access violation. Reparenting removes the row and leaves the widget alive.
+
+    The existing row label is kept and retitled when ``caption`` is set. The
+    initial-heads page still holds that QLabel (``restart_source_label``) and
+    shows or hides it after the move. Deleting it made the next ``setVisible``
+    raise ``RuntimeError: wrapped C/C++ object of type QLabel has been deleted``
+    once Write MUT project applied the saved model. Visibility is restored from
+    the explicit hidden flag: ``setParent(None)`` hides a widget, and an
+    unconditional ``show()`` would turn the Source run row back on.
     """
     label = source.labelForField(widget)
+    show_widget = not widget.isHidden()
+    show_label = isinstance(label, QLabel) and not label.isHidden()
     widget.setParent(None)
-    widget.show()
     use_label = None
     if isinstance(label, QLabel):
-        text = label.text().strip()
         label.setParent(None)
-        if caption is None and text:
+        if caption:
+            label.setText(caption)
+        if label.text().strip():
             use_label = label
-            label.show()
         else:
-            label.hide()
             label.deleteLater()
-    if caption is not None:
-        dest.addRow(caption, widget)
-    elif use_label is not None:
+    if use_label is not None:
         dest.addRow(use_label, widget)
+        use_label.setVisible(show_label)
+    elif caption:
+        dest.addRow(caption, widget)
+        created = dest.labelForField(widget)
+        if isinstance(created, QLabel):
+            created.setVisible(show_label or show_widget)
     else:
         dest.addRow(widget)
+    widget.setVisible(show_widget)
 
 
 class _EscapeFilter(QObject):
@@ -154,22 +128,242 @@ class _WheelFilter(QObject):
         return True
 
 
-class DefineModelDialog(QDialog):
-    """Chapter 3 sections on the left, the inputs for the selected section on the right.
+class _StepStack(QStackedWidget):
+    """Show one step. A hidden step keeps neither its height nor its pixels.
 
-    Defining the Template Mesh nests five task rows. The other sections stay one row each.
+    QStackedWidget's own size is the largest page, and it does not clip children.
+    After a step change, the mesh step's build row was still drawn under the Dams page.
     """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.currentChanged.connect(self.fit_current)
+
+    def fit_current(self, _index: int = -1) -> None:
+        current = self.currentWidget()
+        for i in range(self.count()):
+            widget = self.widget(i)
+            if widget is not None:
+                widget.setVisible(widget is current)
+        self.setMinimumHeight(0)
+        if current is None:
+            self.setMaximumHeight(16777215)
+            return
+        current.adjustSize()
+        height = current.sizeHint().height()
+        if height < 1:
+            height = current.minimumSizeHint().height()
+        self.setMaximumHeight(max(height, 1))
+        self.updateGeometry()
+
+    def sizeHint(self):  # noqa: N802
+        current = self.currentWidget()
+        if current is None:
+            return super().sizeHint()
+        return current.sizeHint()
+
+    def minimumSizeHint(self):  # noqa: N802
+        current = self.currentWidget()
+        if current is None:
+            return super().minimumSizeHint()
+        return current.minimumSizeHint()
+
+
+class StepWindow(QDialog):
+    """One narrow window. A menu choice shows a single step. Nothing on the step scrolls."""
+
+    MAX_W = 520
+    MAX_H = 640
+
+    def __init__(
+        self,
+        session: "DefineModelDialog",
+        title: str,
+        steps: list[tuple[str, str, QWidget]],
+        *,
+        activity: bool = False,
+        navigate: bool = False,
+    ) -> None:
+        super().__init__(session.iface.mainWindow())
+        self.session = session
+        self.steps = steps
+        self.setWindowTitle(title)
+        self.setMaximumSize(self.MAX_W, self.MAX_H)
+        self.setMinimumWidth(420)
+        self.heading = QLabel()
+        self.heading.setStyleSheet("font-weight: bold;")
+        self.heading.setWordWrap(True)
+        # Stay inside the dialog margins so a long step title wraps instead of clipping.
+        self.heading.setMaximumWidth(self.MAX_W - 16)
+        self.stack = _StepStack()
+        for _step_id, _name, widget in steps:
+            self.stack.addWidget(widget)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.addWidget(self.heading)
+        root.addWidget(self.stack)
+        if activity:
+            root.addWidget(session.mesh.progress)
+            root.addWidget(session.mesh.log)
+            session.mesh.progress.hide()
+            session.mesh.log.hide()
+        if navigate:
+            row = QHBoxLayout()
+            self.back_button = QPushButton("Back")
+            self.next_button = QPushButton("Next")
+            self.back_button.clicked.connect(lambda: self._cycle(-1))
+            self.next_button.clicked.connect(lambda: self._cycle(1))
+            row.addWidget(self.back_button)
+            row.addWidget(self.next_button)
+            row.addStretch(1)
+            root.addLayout(row)
+        self._index = 0
+        self._show_index(0, gate=False)
+
+    def _cycle(self, delta: int) -> None:
+        """Move to the previous or next allowed step and wrap at the ends.
+
+        A step this window's menu would refuse is skipped. The search wraps
+        at most once. If no other step is allowed, stay here. ``show_id`` is
+        the same path a menu choice uses, so the download box, Include
+        switches, and the other step controls stay on this window.
+        """
+        count = len(self.steps)
+        if count == 0:
+            return
+        start = self._index
+        chosen = ""
+        for offset in range(1, count):
+            step_id = self.steps[(start + delta * offset) % count][0]
+            if self.session.allow_step(step_id, self, announce=False):
+                chosen = step_id
+                break
+        if not chosen:
+            # Every other step is closed. One refusal, the same one the menu shows.
+            self.session.allow_step(self.steps[(start + delta) % count][0], self)
+            return
+        self.show_id(chosen)
+
+    def show_id(self, step_id: str) -> None:
+        ids = [step[0] for step in self.steps]
+        if step_id not in ids:
+            return
+        self._show_index(ids.index(step_id), gate=True)
+        if self.steps[self._index][0] != step_id:
+            return
+        self.session.wizard.host = self
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def start_fresh(self, **kwargs) -> None:
+        """The visible window is the wizard host. New project clears the session."""
+        self.session.start_fresh(**kwargs)
+
+    def set_project_path(self, path: str, *, source: str = "header", force: bool = False) -> None:
+        """Open and Download report the project file through this window."""
+        self.session.set_project_path(path, source=source, force=force)
+
+    def _show_index(self, index: int, gate: bool) -> None:
+        step_id = self.steps[index][0]
+        if gate and not self.session.allow_step(step_id, self):
+            return
+        self._index = index
+        self.stack.setCurrentIndex(index)
+        self.heading.setText(self.steps[index][1])
+        self._hide_stale_shells()
+        self.session.on_step(step_id, self)
+        self.stack.fit_current(index)
+        self.adjustSize()
+        hint = self.sizeHint()
+        width = min(max(hint.width(), 420), self.MAX_W)
+        height = max(hint.height(), 1)
+        # The open step may be taller than MAX_H. Hidden steps must not add height.
+        self.setMaximumWidth(self.MAX_W)
+        self.setMaximumHeight(max(self.MAX_H, height))
+        self.resize(width, height)
+
+    def _hide_stale_shells(self) -> None:
+        """Drop a numerical-model or mesh window left up behind this one.
+
+        Changing the step only updates this window. Another shell on the Mesh
+        step stays on screen and its build row and log show under the Dams page.
+        """
+        titles = {
+            self.windowTitle(),
+            "MUT Model Builder: ground surface mesh",
+        }
+        for widget in QApplication.topLevelWidgets():
+            if widget is self or not isinstance(widget, QDialog):
+                continue
+            if widget.windowTitle() not in titles or not widget.isVisible():
+                continue
+            if widget.isAncestorOf(self):
+                continue
+            widget.hide()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() != QEvent.Type.ActivationChange or not self.isActiveWindow():
+            return
+        # The download box belongs on the conceptual window. A numerical step
+        # can share an id (streams, lakes, dams) and must not take the box.
+        if self is self.session.raw_window and self.steps:
+            self.session.place_gather_for(self.steps[self._index][0])
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.session._remember_output_folder()
+        self.session.note_closed(self)
+        super().closeEvent(event)
+
+
+CONCEPTUAL_STEPS: tuple[tuple[str, str], ...] = (
+    ("project", "Project"),
+    ("reference", "Reference map"),
+    ("region", "Region of interest"),
+    ("ground", "Ground surface"),
+    ("streams", "Streams and stream gauges"),
+    ("lakes", "Lakes"),
+    ("dams", "Dams and control structures"),
+    ("climate", "Climate"),
+)
+
+NUMERICAL_STEPS: tuple[tuple[str, str], ...] = (
+    ("boundary", "Outer boundary"),
+    ("streams", "Streams"),
+    ("lakes", "Lake mesh targets"),
+    ("dams", "Dam mesh targets"),
+    ("mesh", "Mesh"),
+    ("focus", "Focus area"),
+    ("heads", "Initial heads"),
+    ("swf", "Surface water"),
+    ("cln", "Connected linear network"),
+    ("wells", "Water wells"),
+    ("drains", "Drains"),
+    ("recharge", "Recharge"),
+    ("observations", "Observation points"),
+    ("defaults", "Model defaults"),
+    ("write", "Write MUT project"),
+)
+
+
+class DefineModelDialog(QDialog):
+    """Holds the model widgets. Conceptual Model and Numerical model are separate short windows."""
+
+    RAW_STEPS = tuple(step_id for step_id, _label in CONCEPTUAL_STEPS)
+    MODEL_OPEN = frozenset({"boundary"})
 
     def __init__(self, iface) -> None:
         super().__init__(iface.mainWindow())
         self.iface = iface
-        self.setWindowTitle("MUT Model Builder: Define model")
-        self.resize(960, 880)
-        self.setMinimumWidth(860)
+        self.hide()
         self._syncing = False
         self._escape = _EscapeFilter(self)
         self._wheel = _WheelFilter(self)
-        self._section_items: dict[str, QTreeWidgetItem] = {}
+        self.raw_window: StepWindow | None = None
+        self.model_window: StepWindow | None = None
+        self._open_windows = 0
 
         self.wizard = ModelBuilderWizard(iface, embedded=True)
         self.wizard.host = self
@@ -183,64 +377,42 @@ class DefineModelDialog(QDialog):
         self.build = BuildMutDialog(iface, embedded=True)
         self._panel(self.build)
         self.build.hide()
+        self.mesh.log.setMaximumHeight(48)
+        self.mesh.progress.setMaximumHeight(14)
+        self.build.log.setMaximumHeight(64)
+        self.build.summary.setWordWrap(True)
 
-        self._static_notes = self._notes()
         self.stress_label = _note("")
         self.output_label = _note("")
-        self.swf_heads = _note("")
-
-        root = QVBoxLayout(self)
-        root.addWidget(self._header())
-        splitter = QSplitter()
-        self.page_stack = self._make_stack()
-        splitter.addWidget(self.tree)
-        splitter.addWidget(self.page_stack)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([300, 680])
-        root.addWidget(splitter, 1)
-        root.addLayout(self._footer())
-        self.mesh.log.setMaximumHeight(80)
-        root.addWidget(self.mesh.progress)
-        root.addWidget(self.mesh.log)
-        root.addWidget(self.build.progress)
-        root.addWidget(self.build.summary)
-        self.build.log.setMaximumHeight(160)
-        root.addWidget(self.build.log)
-
-        self.tree.currentItemChanged.connect(self._on_section)
-        self.tree.itemClicked.connect(self._on_tree_clicked)
-        self.tree.setCurrentItem(self.tree.topLevelItem(0))
-        self._on_section(self.tree.currentItem(), None)
-        self.build.write_proxy = self.write_button
-        self.build.climate.currentIndexChanged.connect(self._refresh_climate_notes)
-        self.build.initial_heads.currentIndexChanged.connect(self._refresh_heads)
         self._refresh_climate_notes()
-        self._refresh_heads()
+        self.build.climate.currentIndexChanged.connect(self._refresh_climate_notes)
         self.build.update_buttons()
+        self.build.include_swf.setText("Include SWF")
+        self.build.include_nchos.setText("Outlet flags (.nchos)")
+        self.build.include_cln.setText("Include CLN conduits")
 
-        # Settings remember the last project.yaml. An empty QGIS project must not open that
-        # file. Only the project.yaml beside the current .qgz is loaded, and only on first open.
+        self._gather_layouts: dict[str, QVBoxLayout] = {}
+        self.raw_pages = self._make_raw_pages()
+        self.model_pages = self._make_model_pages()
+        self._guard_wheels(self)
+
         beside = FocusAreaDialog.open_project_yaml()
         if beside is not None and beside.is_file():
             self.set_project_path(str(beside), source="header")
         else:
             self.start_fresh()
-        for button in self.findChildren(QPushButton):
-            button.setAutoDefault(False)
-            button.setDefault(False)
-        for dialog in (self.focus, self.wells, self.obs, self.streams):
-            dialog.show()
-        for page in (
-            self.wizard.project_page,
-            self.wizard.site_page,
-            self.wizard.boundary_page,
-            self.wizard.data_page,
-            self.wizard.sources_page,
-            self.wizard.run_page,
-        ):
-            page.show()
-        self._guard_wheels(self)
+        self._bury_shells()
+
+    def _bury_shells(self) -> None:
+        """Source dialogs keep their widgets after the fields move onto a step.
+
+        Left as parentless windows they can show the mesh build row again.
+        """
+        for dialog in (self.mesh, self.streams, self.build):
+            dialog.setWindowFlags(Qt.WindowType.Widget)
+            dialog.setParent(self)
+            dialog.setAttribute(Qt.WA_DontShowOnScreen, True)
+            dialog.hide()
 
     def _guard_wheels(self, root: QWidget) -> None:
         """StrongFocus and a wheel filter for every combo and spin box under ``root``.
@@ -267,460 +439,571 @@ class DefineModelDialog(QDialog):
         dialog.installEventFilter(self._escape)
         return dialog
 
-    def _header(self) -> QWidget:
-        box = QWidget()
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(
-            _flag(
-                "Not a Chapter 3 section. The chapter introduction assumes this working folder already exists. "
-                "The model name is the folder written under 3_models."
-            )
-        )
-        form = QFormLayout()
-        self.yaml = QgsFileWidget()
-        self.yaml.setFilter("Project files (*.yaml *.yml)")
-        self.yaml.fileChanged.connect(lambda path: self.set_project_path(path, source="header"))
-        form.addRow("Project file", self.yaml)
-        _move_row(self.build.file_form, self.build.mesh, form, "Mesh")
-        _move_row(self.build.file_form, self.build.model_name, form, "Model name")
-        layout.addLayout(form)
-        return box
+    def open_raw(self, step_id: str = "project") -> None:
+        self._open(self._raw_window(), step_id)
 
-    def _footer(self) -> QHBoxLayout:
-        # The row of buttons is returned; progress and log are added to the dialog directly
-        # by the caller via this method's side effect on ``self``.
+    def open_model(self, step_id: str = "boundary") -> None:
+        self._open(self._model_window(), step_id)
+
+    def _raw_window(self) -> StepWindow:
+        if self.raw_window is None:
+            self.raw_window = self._new_window(
+                "MUT Model Builder: Conceptual Model",
+                self.raw_pages,
+                "_raw_shell",
+                navigate=True,
+            )
+        return self.raw_window
+
+    def _model_window(self) -> StepWindow:
+        if self.model_window is None:
+            self.model_window = self._new_window(
+                "MUT Model Builder: Numerical model",
+                self.model_pages,
+                "_model_shell",
+                activity=True,
+                navigate=True,
+            )
+        return self.model_window
+
+    def _new_window(
+        self, title: str, pages, shell_attr: str, activity: bool = False, navigate: bool = False
+    ) -> StepWindow:
+        """A fresh window. The previous shell is removed after its pages have moved."""
+        window = StepWindow(self, title, pages, activity=activity, navigate=navigate)
+        previous = getattr(self, shell_attr, None)
+        setattr(self, shell_attr, window)
+        if previous is not None and previous is not window:
+            previous.deleteLater()
+        self._open_windows += 1
+        return window
+
+    def _open(self, window: StepWindow, step_id: str) -> None:
+        self.wizard.host = window
+        window.show_id(step_id)
+
+    def allow_step(self, step_id: str, window: StepWindow | None = None, *, announce: bool = True) -> bool:
+        """Conceptual pages stay open. Numerical pages other than the outer boundary need project.yaml.
+
+        Streams, lakes, and dams share ids across the two menus, so the window decides the gate.
+        Back and Next pass ``announce=False`` while looking for an open step, so a closed step
+        is skipped without a dialog. Opening the step still goes through ``show_id``.
+        """
+        if window is self.raw_window or (window is None and step_id in self.RAW_STEPS):
+            return True
+        if step_id in self.MODEL_OPEN:
+            return True
+        return self._ensure_project(announce=announce)
+
+    def on_step(self, step_id: str, window: StepWindow | None = None) -> None:
+        conceptual = window is self.raw_window or (window is None and step_id in self._gather_layouts)
+        numerical = window is self.model_window or (window is None and step_id not in self._gather_layouts)
+        if conceptual:
+            self.place_gather_for(step_id)
+            if step_id == "ground":
+                self._refresh_run_summary()
+            if step_id in self._gather_layouts:
+                self._sync_feature_controls()
+        if numerical and step_id == "boundary":
+            self._sync_half_width()
+        mesh_steps = {"streams", "lakes", "dams", "mesh"}
+        if numerical:
+            for button in (self.mesh.build_button, self.mesh.cancel_button, self.mesh.folder_button):
+                button.setVisible(step_id == "mesh")
+            self.mesh.progress.setVisible(step_id == "mesh")
+            self.mesh.log.setVisible(step_id in mesh_steps)
+        if self.mesh.isVisible() and not self.mesh.isAncestorOf(self.model_window or self):
+            self.mesh.hide()
+        if step_id in mesh_steps:
+            self.mesh.update_buttons()
+        if step_id in {
+            "heads",
+            "swf",
+            "cln",
+            "wells",
+            "drains",
+            "recharge",
+            "observations",
+            "defaults",
+            "write",
+        }:
+            self.build.sync_built_meshes()
+        if step_id == "write":
+            self.build.update_buttons()
+
+    def place_gather_for(self, step_id: str) -> None:
+        """The download progress row stays on the open conceptual data step."""
+        layout = self._gather_layouts.get(step_id)
+        if layout is not None:
+            self._place_gather(layout, "Download")
+
+    def _place_gather(self, layout: QVBoxLayout, label: str) -> None:
+        page = self.wizard.project_page
+        box = page.download_box
+        if page.gather_button.text() != label:
+            page.gather_button.setText(label)
+        if layout.indexOf(box) < 0:
+            layout.addWidget(box)
+        box.show()
+
+    def note_closed(self, window: StepWindow) -> None:
+        if window is self.raw_window:
+            self.raw_window = None
+        if window is self.model_window:
+            self.model_window = None
+        self._open_windows = max(0, self._open_windows - 1)
+        if self._open_windows == 0:
+            self._cleanup_session()
+
+    def _show_watershed_outlines(self, canvas) -> None:
+        """Zoom to a scale where the watershed service actually draws.
+
+        HUC8 lines are drawn only between about 1:2,000,000 and 1:870,000.
+        The full service extent is the globe, and at that scale every level is hidden.
+        """
+        from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsPointXY
+
+        destination = canvas.mapSettings().destinationCrs()
+        if not destination.isValid():
+            destination = QgsCoordinateReferenceSystem("EPSG:3857")
+            canvas.setDestinationCrs(destination)
+        site = self.wizard.site_page
+        lat, lon = site.lat.value(), site.lon.value()
+        # 1:5,000,000 shows 6-digit basins. Without a location, 1:40,000,000 shows the 2-digit regions.
+        if lat == 0.0 and lon == 0.0:
+            lat, lon, scale = 39.0, -98.0, 40_000_000
+        else:
+            scale = 5_000_000
+        source = QgsCoordinateReferenceSystem("EPSG:4326")
+        try:
+            transform = QgsCoordinateTransform(source, destination, QgsProject.instance())
+            center = transform.transform(QgsPointXY(lon, lat))
+        except Exception:
+            canvas.setDestinationCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
+            transform = QgsCoordinateTransform(
+                source, canvas.mapSettings().destinationCrs(), QgsProject.instance()
+            )
+            center = transform.transform(QgsPointXY(lon, lat))
+        canvas.setCenter(center)
+        canvas.zoomScale(scale)
+        canvas.refresh()
+
+    def _sync_half_width(self) -> None:
+        square = self.wizard.boundary_page.mode() == "square"
+        regional = self.wizard.site_page.regional
+        regional.setVisible(square)
+        form = self._location_form
+        label = form.labelForField(regional)
+        if isinstance(label, QLabel):
+            label.setVisible(square)
+
+    def _make_raw_pages(self) -> list[tuple[str, str, QWidget]]:
+        from ..core.qgis_project import add_reference_layer
+
+        reference = QWidget()
+        ref_layout = QVBoxLayout(reference)
+        ref_layout.setContentsMargins(0, 0, 0, 0)
+        ref_note = QLabel(
+            "Add a map before you choose the area. "
+            "Watershed outlines cover the United States. "
+            "A named river outside the United States is delineated on Region of interest."
+        )
+        ref_note.setWordWrap(True)
+        ref_layout.addWidget(ref_note)
+        osm = QPushButton("Add OpenStreetMap")
+        outlines = QPushButton("Add watershed outlines")
+        osm.setAutoDefault(False)
+        outlines.setAutoDefault(False)
+        def add_map(kind: str) -> None:
+            from qgis.core import QgsCoordinateTransform, QgsRectangle
+
+            layer = add_reference_layer(QgsProject.instance(), kind)
+            if layer is None:
+                QMessageBox.warning(
+                    reference,
+                    "Reference map",
+                    "The reference map could not be added. Check the network connection and try again.",
+                )
+                return
+            canvas = self.iface.mapCanvas()
+            if kind == "watershed":
+                self._show_watershed_outlines(canvas)
+            else:
+                extent = layer.extent()
+                if extent.isEmpty():
+                    extent = QgsRectangle(-20037508.34, -20037508.34, 20037508.34, 20037508.34)
+                destination = canvas.mapSettings().destinationCrs()
+                if layer.crs().isValid() and destination.isValid() and layer.crs() != destination:
+                    try:
+                        transform = QgsCoordinateTransform(layer.crs(), destination, QgsProject.instance())
+                        extent = transform.transformBoundingBox(extent)
+                    except Exception:
+                        canvas.setDestinationCrs(layer.crs())
+                canvas.setExtent(extent)
+                canvas.refresh()
+
+        osm.clicked.connect(lambda: add_map("osm"))
+        outlines.clicked.connect(lambda: add_map("watershed"))
+        ref_layout.addWidget(osm)
+        ref_layout.addWidget(outlines)
+        ref_layout.addStretch()
+
+        src = self.wizard.sources_page
+        ground = QWidget()
+        ground_layout = QVBoxLayout(ground)
+        ground_layout.setContentsMargins(0, 0, 0, 0)
+        dem_host = QWidget()
+        dem_form = QFormLayout(dem_host)
+        dem_form.setContentsMargins(0, 0, 0, 0)
+        dem_form.addRow(src.dem_30)
+        dem_form.addRow(src.dem_1)
+        ground_layout.addWidget(dem_host)
+        self.wizard.data_page.setContentsMargins(0, 0, 0, 0)
+        ground_layout.addWidget(self.wizard.data_page)
+        src.climate.setParent(src)
+        src.climate.hide()
+        ground_layout.addWidget(src)
+        ground_note = QLabel(
+            "Download writes the ground surface and the bedrock surface. "
+            "30 m is the default regional DEM. 1 m uses lidar and sets the regional cell size to 1 m. "
+            "A grid above 40 million cells asks for confirmation, and a grid above 250 million cells is refused. "
+            "Lakes stay at the water surface until Lakes is included."
+        )
+        ground_note.setWordWrap(True)
+        ground_layout.addWidget(ground_note)
+
+        streams = self._feature_page(
+            src.include_streams,
+            "Include downloads stream lines and stream gauges for this region. "
+            "Unchecking Include leaves those files on disk and keeps streams out of the numerical model.",
+        )
+        lakes = self._feature_page(
+            src.include_lakes,
+            "Include lowers lake water surfaces using measured bathymetry where it exists, "
+            "otherwise an estimate. The ground surface has to be downloaded first. "
+            "Unchecking Include leaves the files on disk and keeps lakes out of the numerical model.",
+        )
+        lake_form = QFormLayout()
+        _move_row(src.options_form, src.lake_area, lake_form, "Smallest lake")
+        lakes.layout().insertLayout(1, lake_form)
+
+        dams = self._feature_page(
+            src.include_dams,
+            "Include downloads dams and control structures. "
+            "A manual dam is a crest digitized on the map, with the operating levels from the reservoir chart: "
+            "top of dam, summer upper and lower rule curves, and the winter level. "
+            "Summer upper is the control stage. "
+            "Unchecking Include leaves the files on disk and keeps dams out of the numerical model.",
+        )
+        src.refresh.setParent(None)
+        box_layout = self.wizard.project_page.download_box.layout()
+        box_layout.insertWidget(0, src.refresh)
+        self.mesh.manual_box.setParent(None)
+        dams.layout().insertWidget(2, self.mesh.manual_box)
+
+        climate = self._feature_page(
+            src.include_climate,
+            "Include downloads domain-mean precipitation, temperature, and outlet flows. "
+            "Unchecking Include leaves those files on disk and keeps them out of recharge.",
+        )
+        for step_id, page in (
+            ("ground", ground),
+            ("streams", streams),
+            ("lakes", lakes),
+            ("dams", dams),
+            ("climate", climate),
+        ):
+            layout = page.layout()
+            assert isinstance(layout, QVBoxLayout)
+            self._gather_layouts[step_id] = layout
+        self._place_gather(ground_layout, "Download")
+        for box in (src.include_streams, src.include_lakes, src.include_dams, src.include_climate):
+            box.toggled.connect(self._persist_includes)
+        src.dem_30.toggled.connect(self._persist_includes)
+
+        pages = {
+            "project": self.wizard.project_page,
+            "reference": reference,
+            "region": self.wizard.region_page,
+            "ground": ground,
+            "streams": streams,
+            "lakes": lakes,
+            "dams": dams,
+            "climate": climate,
+        }
+        return [(step_id, label, pages[step_id]) for step_id, label in CONCEPTUAL_STEPS]
+
+    def _feature_page(self, include: QWidget, note: str) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(include)
+        text = QLabel(note)
+        text.setWordWrap(True)
+        layout.addWidget(text)
+        return page
+
+    def _sync_feature_controls(self) -> None:
+        """An unchecked Include leaves the download and the manual dam form inactive."""
+        src = self.wizard.sources_page
+        page = self.wizard.project_page
+        if not page.gather_busy():
+            page._set_gather_busy(False)
+        self.mesh.manual_box.setEnabled(src.include_dams.isChecked())
+        if self.mesh.project is not None:
+            self.mesh.update_buttons()
+
+    def _persist_includes(self, _checked: bool = False) -> None:
+        """Keep the open project and the mesh dialog on the same include flags."""
+        self._sync_feature_controls()
+        src = self.wizard.sources_page
+        opts = src.options()
+        loaded = self.wizard.loaded
+        if loaded is not None:
+            loaded.options.include_streams = opts.include_streams
+            loaded.options.include_lakes = opts.include_lakes
+            loaded.options.include_dams = opts.include_dams
+            loaded.options.include_climate = opts.include_climate
+            loaded.options.climate_retrieval = opts.climate_retrieval
+            loaded.options.coarse_resolution_m = opts.coarse_resolution_m
+            loaded.options.lake_min_area_ha = opts.lake_min_area_ha
+            if loaded.yaml_path.is_file():
+                try:
+                    loaded.save()
+                except OSError:
+                    pass
+        mesh_project = self.mesh.project
+        if mesh_project is not None:
+            mesh_project.options.include_streams = opts.include_streams
+            mesh_project.options.include_lakes = opts.include_lakes
+            mesh_project.options.include_dams = opts.include_dams
+            mesh_project.options.include_climate = opts.include_climate
+            mesh_project.options.climate_retrieval = opts.climate_retrieval
+            self.mesh.update_buttons()
+
+    def _make_model_pages(self) -> list[tuple[str, str, QWidget]]:
+        boundary = QWidget()
+        boundary_layout = QVBoxLayout(boundary)
+        boundary_layout.setContentsMargins(0, 0, 0, 0)
+        location = QWidget()
+        form = QFormLayout(location)
+        form.setContentsMargins(0, 0, 0, 0)
+        self._location_form = form
+        site = self.wizard.site_page
+        _move_row(site.layout(), site.lat, form, "Latitude")
+        _move_row(site.layout(), site.lon, form, "Longitude")
+        pick = QPushButton("Pick on map")
+        pick.setAutoDefault(False)
+        pick.clicked.connect(self.wizard.start_pick)
+        form.addRow("", pick)
+        site.auto_crs.setText("UTM zone of this location")
+        _move_row(site.layout(), site.auto_crs, form)
+        _move_row(site.layout(), site.crs, form, "Projection")
+        _move_row(site.layout(), site.regional, form, "Half-width")
+        boundary_layout.addWidget(location)
+        boundary_layout.addWidget(self.wizard.boundary_page)
+        self.wizard.boundary_page.group.idToggled.connect(lambda _i, checked: checked and self._sync_half_width())
+
+        mesh_page = QWidget()
+        mesh_layout = QVBoxLayout(mesh_page)
+        mesh_layout.setContentsMargins(0, 0, 0, 0)
+        name_host = QWidget()
+        name_form = QFormLayout(name_host)
+        name_form.setContentsMargins(0, 0, 0, 0)
+        _move_row(self.mesh.file_form, self.mesh.name, name_form, "Mesh name")
+        mesh_layout.addWidget(name_host)
+        mesh_layout.addWidget(self.mesh.sizes_box)
+        mesh_layout.addWidget(self.mesh.smooth_box)
+        mesh_layout.addWidget(self.mesh.summary)
         row = QHBoxLayout()
-        self.write_button = QPushButton("Write MUT project")
-        self.write_button.clicked.connect(self.build.build)
-        self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.clicked.connect(self._cancel)
-        self.folder_button = QPushButton("Open model folder")
-        self.folder_button.clicked.connect(self.build.open_folder)
-        self.back_button = QPushButton("Back")
-        self.back_button.clicked.connect(lambda: self._step(-1))
-        self.next_button = QPushButton("Next")
-        self.next_button.clicked.connect(lambda: self._step(1))
-        for button in (self.back_button, self.next_button, self.write_button, self.cancel_button, self.folder_button):
+        for button in (self.mesh.build_button, self.mesh.cancel_button, self.mesh.folder_button):
             button.setAutoDefault(False)
-            button.setDefault(False)
             row.addWidget(button)
         row.addStretch()
-        return row
+        mesh_layout.addLayout(row)
 
-    def _make_stack(self) -> QStackedWidget:
-        self.tree = QTreeWidget()
-        self.tree.setHeaderHidden(True)
-        self.tree.setMinimumWidth(280)
-        self.tree.setWordWrap(True)
-        self.tree.setUniformRowHeights(False)
-        self.tree.setIndentation(16)
-        stack = QStackedWidget()
-        selectable = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
-        for heading in sections():
-            item = QTreeWidgetItem([heading.title])
-            item.setData(0, _SECTION_ROLE, heading.id)
-            item.setFlags(selectable)
-            self.tree.addTopLevelItem(item)
-            if heading.id == "template_mesh":
-                item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                for task_id, title in _TEMPLATE_TASKS:
-                    child = QTreeWidgetItem([title])
-                    child.setData(0, _SECTION_ROLE, task_id)
-                    child.setFlags(selectable)
-                    child.setData(0, _PAGE_ROLE, stack.addWidget(self._template_task_page(task_id)))
-                    item.addChild(child)
-                item.setExpanded(True)
-                self._section_items[heading.id] = item.child(0)
-            else:
-                item.setData(0, _PAGE_ROLE, stack.addWidget(self._page(heading)))
-                self._section_items[heading.id] = item
-        self.mesh.progress.hide()
-        self.mesh.log.hide()
-        self.mesh.progress.setParent(None)
-        self.mesh.log.setParent(None)
-        self.mesh.setParent(self)
-        self.mesh.hide()
-        return stack
+        swf = QWidget()
+        swf_layout = QVBoxLayout(swf)
+        swf_layout.setContentsMargins(0, 0, 0, 0)
+        swf_form = QFormLayout()
+        _move_row(self.build.file_form, self.build.include_swf, swf_form)
+        _move_row(self.build.file_form, self.build.include_nchos, swf_form)
+        swf_layout.addLayout(swf_form)
+        swf_layout.addStretch()
 
-    def _page(self, heading: Heading) -> QWidget:
-        if heading.id == "project_setup":
-            inner = self._project_setup_page()
-        elif heading.id == "observations":
-            inner = self._observations_page()
-        else:
-            inner = self._generic(heading)
-        return self._wrap(inner)
+        cln = QWidget()
+        cln_layout = QVBoxLayout(cln)
+        cln_layout.setContentsMargins(0, 0, 0, 0)
+        cln_form = QFormLayout()
+        _move_row(self.build.file_form, self.build.include_cln, cln_form)
+        _move_row(self.streams.file_form, self.streams.stream_spacing, cln_form, "Conduit spacing")
+        cln_layout.addLayout(cln_form)
+        cln_layout.addStretch()
 
-    def _wrap(self, inner: QWidget) -> QScrollArea:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(inner)
-        return scroll
+        heads = QWidget()
+        heads_layout = QVBoxLayout(heads)
+        heads_layout.setContentsMargins(0, 0, 0, 0)
+        heads_layout.setSpacing(4)
+        heads_form = QFormLayout()
+        heads_form.setContentsMargins(0, 0, 0, 0)
+        heads_form.setHorizontalSpacing(6)
+        heads_form.setVerticalSpacing(2)
+        # Labels sit above the fields so the source-run path uses the row width
+        # instead of a narrow column beside a short label.
+        heads_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        heads_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        heads_form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        heads_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        _move_row(self.build.file_form, self.build.initial_heads, heads_form)
+        _move_row(self.build.file_form, self.build.restart_source, heads_form, "Source run")
+        self.build.initial_heads.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.build.restart_source.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.build.restart_source.setMinimumWidth(500)
+        heads_layout.addLayout(heads_form)
 
-    def _project_setup_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.addWidget(self.wizard.project_page)
-        layout.addStretch()
-        return page
+        drains = QWidget()
+        drains_form = QFormLayout(drains)
+        _move_row(self.build.fcs_form, self.build.flow_control, drains_form)
 
-    def _template_task_page(self, task_id: str) -> QScrollArea:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        mesh = self.mesh
-        if task_id == "template_boundary":
-            layout.addWidget(
-                _flag(
-                    "Not a Chapter 3 instruction. Latitude, longitude, and the regional half-width only place the boundary."
-                )
-            )
-            _adopt(layout, self.wizard.site_page)
-            layout.addWidget(
-                _flag(
-                    "Not a Chapter 3 instruction. The guide loads a Grid Builder mesh (2d mesh from gb) or builds one "
-                    "from a boundary file. These tools draw that boundary."
-                )
-            )
-            _adopt(layout, self.wizard.boundary_page)
-        elif task_id == "template_mesh_build":
-            layout.addWidget(
-                _flag("Not a Chapter 3 instruction. The mesh builder writes the Grid Builder files.")
-            )
-            _adopt(layout, mesh.intro)
-            host = QWidget()
-            form = QFormLayout(host)
-            form.setContentsMargins(0, 0, 0, 0)
-            _move_row(mesh.file_form, mesh.name, form, "Mesh name")
-            layout.addWidget(host)
-            _adopt(layout, mesh.sizes_box)
-            _adopt(layout, mesh.summary)
-            row = QHBoxLayout()
-            for button in (mesh.build_button, mesh.cancel_button, mesh.folder_button):
-                button.hide()
-                button.setParent(None)
-                row.addWidget(button)
-                button.show()
-            row.addStretch()
-            layout.addLayout(row)
-        elif task_id == "template_rivers":
-            _adopt(layout, mesh.streams_box)
-        elif task_id == "template_lakes":
-            _adopt(layout, mesh.lakes_box)
-            _adopt(layout, mesh.dams_box)
-        elif task_id == "template_smooth":
-            _adopt(layout, mesh.smooth_box)
-        layout.addStretch()
-        return self._wrap(page)
+        recharge = QWidget()
+        recharge_form = QFormLayout(recharge)
+        _move_row(self.build.file_form, self.build.climate, recharge_form)
+        _move_row(self.build.file_form, self.build.recharge, recharge_form)
+        _move_row(self.build.file_form, self.build.gauge_note, recharge_form)
 
-    def _observations_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.addWidget(self.obs)
-        form = QFormLayout()
-        _move_row(self.build.lake_form, self.build.lake_level_obs, form)
-        layout.addLayout(form)
-        layout.addWidget(
-            _note(
-                "Lake levels: one SWF observation point at the deepest bathymetry cell of each named lake, "
-                "up to 50, largest by area."
-            )
-        )
-        layout.addStretch()
-        return page
+        observations = QWidget()
+        obs_layout = QVBoxLayout(observations)
+        obs_layout.setContentsMargins(0, 0, 0, 0)
+        obs_layout.addWidget(self.obs)
+        obs_form = QFormLayout()
+        _move_row(self.build.lake_form, self.build.lake_level_obs, obs_form, "Lake levels")
+        obs_layout.addLayout(obs_form)
 
-    def _generic(self, heading: Heading) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        intro = self._static_notes.get(heading.id)
-        if intro and not children(heading.id):
-            layout.addWidget(self._labeled(heading, intro))
-        elif intro:
-            layout.addWidget(_note(intro) if heading.id not in _FLAG_IDS else _flag(intro))
-        kids = children(heading.id)
-        index = 0
-        while index < len(kids):
-            child = kids[index]
-            following = []
-            cursor = index + 1
-            if child.level == 2:
-                while cursor < len(kids) and kids[cursor].level == 3:
-                    following.append(kids[cursor])
-                    cursor += 1
-            if following:
-                layout.addWidget(QLabel(f"<b>{child.title}</b>"))
-                child_note = self._static_notes.get(child.id)
-                if child_note:
-                    layout.addWidget(_flag(child_note) if child.id in _FLAG_IDS else _note(child_note))
-                extra = self._controls(child.id)
-                if extra is not None:
-                    layout.addWidget(extra)
-                for sub in following:
-                    layout.addWidget(self._group(sub))
-                index = cursor
-            else:
-                layout.addWidget(self._group(child))
-                index += 1
-        layout.addStretch()
-        return page
+        defaults = QWidget()
+        defaults_layout = QVBoxLayout(defaults)
+        defaults_layout.setContentsMargins(0, 0, 0, 0)
+        text = QLabel(self._defaults_text())
+        text.setWordWrap(True)
+        defaults_layout.addWidget(text)
+        defaults_layout.addWidget(self.stress_label)
+        defaults_layout.addWidget(self.output_label)
+        defaults_layout.addStretch()
 
-    def _group(self, heading: Heading) -> QGroupBox:
-        box = QGroupBox(heading.title)
-        layout = QVBoxLayout(box)
-        text = self._static_notes.get(heading.id, "")
-        if heading.id == "swf_initial":
-            layout.addWidget(self.swf_heads)
-        elif text:
-            layout.addWidget(_flag(text) if heading.id in _FLAG_IDS else _note(text))
-        extra = self._controls(heading.id)
-        if extra is not None:
-            layout.addWidget(extra)
-        return box
+        write = QWidget()
+        write_layout = QVBoxLayout(write)
+        write_layout.setContentsMargins(0, 0, 0, 0)
+        write_form = QFormLayout()
+        _move_row(self.build.file_form, self.build.mesh, write_form, "Mesh")
+        _move_row(self.build.file_form, self.build.model_name, write_form, "Model name")
+        write_layout.addLayout(write_form)
+        write_row = QHBoxLayout()
+        self.write_button = QPushButton("Write MUT project")
+        self.write_button.setAutoDefault(False)
+        self.write_button.clicked.connect(self.build.build)
+        self.build.write_proxy = self.write_button
+        for button in (self.write_button, self.build.cancel_button, self.build.folder_button):
+            button.setAutoDefault(False)
+            write_row.addWidget(button)
+        write_row.addStretch()
+        write_layout.addLayout(write_row)
+        write_layout.addWidget(self.build.summary)
+        write_layout.addWidget(self.build.progress)
+        write_layout.addWidget(self.build.log)
 
-    def _labeled(self, heading: Heading, text: str) -> QGroupBox:
-        box = QGroupBox(heading.title)
-        layout = QVBoxLayout(box)
-        label = self.stress_label if heading.id == "stress" else self.output_label if heading.id == "output" else _note(text)
-        if heading.id in ("stress", "output"):
-            layout.addWidget(label)
-        else:
-            layout.addWidget(_flag(text) if heading.id in _FLAG_IDS else _note(text))
-        return box
-
-    def _controls(self, heading_id: str) -> QWidget | None:
-        builder = {
-            "gwf_top": self._gwf_top_controls,
-            "gwf_initial": self._moved_form,
-            "swf_generate": self._swf_generate_controls,
-            "cln_generate": self._cln_generate_controls,
-            "bc_drains_swf": self._drains_controls,
-            "bc_wells_cln": self._well_rate_controls,
-            "bc_rch": self._recharge_controls,
-        }.get(heading_id)
-        if builder is None:
-            return None
-        if heading_id == "gwf_initial":
-            return self._moved_form(self.build.initial_heads, self.build.restart_source, self.build.restart_source_label)
-        return builder()
-
-    def _moved_form(self, *widgets: QWidget) -> QWidget:
-        host = QWidget()
-        form = QFormLayout(host)
-        for widget in widgets:
-            if widget is self.build.restart_source_label:
-                continue
-            _move_row(self.build.file_form, widget, form)
-        return host
-
-    def _gwf_top_controls(self) -> QWidget:
-        host = QWidget()
-        layout = QVBoxLayout(host)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.wizard.data_page)
-        layout.addWidget(self.wizard.sources_page)
-        layout.addWidget(self.wizard.run_page)
-        layout.addWidget(
-            _flag(
-                "Not a Chapter 3 instruction. A focus area adds a finer ground surface inside the regional model."
-            )
-        )
-        layout.addWidget(self.focus)
-        return host
-
-    def _swf_generate_controls(self) -> QWidget:
-        host = QWidget()
-        layout = QVBoxLayout(host)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(
-            _note(
-                "The template mesh is shared by SWF and GWF (coincident). "
-                "This does not write a separate swf mesh from gb."
-            )
-        )
-        form = QFormLayout()
-        _move_row(self.build.file_form, self.build.include_swf, form)
-        _move_row(self.build.file_form, self.build.include_nchos, form)
-        layout.addLayout(form)
-        return host
-
-    def _cln_generate_controls(self) -> QWidget:
-        host = QWidget()
-        layout = QVBoxLayout(host)
-        layout.setContentsMargins(0, 0, 0, 0)
-        form = QFormLayout()
-        _move_row(self.build.file_form, self.build.include_cln, form)
-        layout.addLayout(form)
-        layout.addWidget(self.streams)
-        layout.addWidget(self.wells)
-        return host
-
-    def _drains_controls(self) -> QWidget:
-        host = QWidget()
-        form = QFormLayout(host)
-        _move_row(self.build.fcs_form, self.build.flow_control, form)
-        return host
-
-    def _well_rate_controls(self) -> QWidget:
-        host = QWidget()
-        form = QFormLayout(host)
-        _move_row(self.wells.file_form, self.wells.rate, form)
-        _move_row(self.wells.file_form, self.wells.rate_field, form)
-        return host
-
-    def _recharge_controls(self) -> QWidget:
-        host = QWidget()
-        form = QFormLayout(host)
-        _move_row(self.build.file_form, self.build.climate, form)
-        _move_row(self.build.file_form, self.build.recharge, form)
-        _move_row(self.build.file_form, self.build.gauge_note, form)
-        return host
-
-    def _notes(self) -> dict[str, str]:
-        return {
-            "gwf": "A GWF domain is always written.",
-            "gwf_generate": "The groups below set the top, the layers, the materials, and the initial heads.",
-            "gwf_top": (
-                "Not a Chapter 3 instruction. The scan, the downloads, and Run produce ground_top.tif. "
-                "Write MUT project samples it to GroundElevation.list (elevation from list file)."
-            ),
-            "gwf_layers": (
-                f"Fixed default. Surficial: {SURFICIAL_SUBLAYERS} log-proportional sublayers. "
-                f"Bedrock: {BEDROCK_SUBLAYERS} uniform sublayers, "
-                f"base = minimum surficial base − {BEDROCK_EXTENSION_M:g} m. "
-                "There is no layer editor. Minimum surficial thickness is set with the surface options above."
-            ),
-            "gwf_connections": "Not set by this plugin.",
-            "gwf_materials": (
-                f"Fixed default. Surficial material {DEFAULT_GWF_MATERIAL} (Borden sand) and "
-                f"bedrock material {DEFAULT_GWF_BEDROCK_MATERIAL} (fractured crystalline rock). "
-                "There is no material editor."
-            ),
-            "gwf_zones": "Not set by this plugin. Zones follow the layers (surficial, then bedrock).",
-            "gwf_initial": (
-                "Not separate instructions. One choice writes GWF and, when SWF is included, SWF. "
-                "Starting heads from another run also writes CLN when that domain is in the source."
-            ),
-            "swf_connections": "Not set by this plugin.",
-            "swf_materials": (
-                f"Fixed default. SWF material {DEFAULT_SWF_MATERIAL} (Grass). There is no material editor."
-            ),
-            "cln_connections": "Not set by this plugin.",
-            "cln_materials": (
-                f"Fixed default. CLN material {DEFAULT_CLN_MATERIAL} "
-                f"(rectangular channel, {CLN_CHANNEL_WIDTH_M:g} m by 1 m). There is no material editor."
-            ),
-            "cln_cross_section": "Not set by this plugin. There is no tabular cross-section editor.",
-            "cln_initial": (
-                "Fixed default. Hydro and surface initial heads do not write a CLN depth. "
-                "Starting heads from another run copies CLN heads when the source has that domain."
-            ),
-            "bc_head": "Not set by this plugin.",
-            "bc_head_gwf": "Not set by this plugin.",
-            "bc_head_swf": "Not set by this plugin.",
-            "bc_head_cln": "Not set by this plugin.",
-            "bc_drains_gwf": "Not set by this plugin.",
-            "bc_wells_gwf": "Not set by this plugin.",
-            "bc_wells_swf": "Not set by this plugin. CLN well rates are the group below.",
-            "bc_rch": (
-                "Not separate instructions. This one choice covers constant-rate recharge, evapotranspiration, "
-                "transient recharge, and general spatio-temporal recharge."
-            ),
-            "bc_evt": "Fixed default. Chosen by Climate Condition under Constant-rate recharge. There is no separate editor.",
-            "bc_rts": "Fixed default. Chosen by Climate Condition under Constant-rate recharge. There is no separate editor.",
-            "bc_gstr": "Fixed default. Chosen by Climate Condition under Constant-rate recharge. There is no separate editor.",
-            "bc_critical": "Fixed default. There is no separate switch.",
-            "bc_critical_swf": (
-                "Fixed default. When SWF has ranked streams, Write MUT project puts critical depth on the "
-                "level-1 outlet (.nchos.Outlet)."
-            ),
-            "inactive": "Not set by this plugin. It does not write flag chosen cells inactive.",
-            "stress": (
-                "Fixed default. There is no type, duration, or ATS editor. "
-                "The stress period follows Climate Condition under Boundary Conditions."
-            ),
-            "output": "Fixed default. There is no output-time editor. Times follow Climate Condition.",
-            "solver": (
-                f"Fixed default. sms database SMS.csv, sms parameter set number {DEFAULT_SMS_SET}. "
-                "There is no solver editor."
-            ),
-            "visualize": (
-                "Write MUT project writes _build.mut and _post.mut. "
-                "This plugin does not run mut.exe or Tecplot. Open model folder shows the files after a write."
-            ),
-            "visualize_gwf": "Not set by this plugin. Tecplot frames for this domain are not opened here.",
-            "visualize_swf": "Not set by this plugin. Tecplot frames for this domain are not opened here.",
-            "visualize_cln": "Not set by this plugin. Tecplot frames for this domain are not opened here.",
+        pages = {
+            "boundary": boundary,
+            "streams": self.mesh.streams_box,
+            "lakes": self.mesh.lakes_box,
+            "dams": self.mesh.dams_box,
+            "mesh": mesh_page,
+            "focus": self.focus,
+            "heads": heads,
+            "swf": swf,
+            "cln": cln,
+            "wells": self.wells,
+            "drains": drains,
+            "recharge": recharge,
+            "observations": observations,
+            "defaults": defaults,
+            "write": write,
         }
+        return [(step_id, label, pages[step_id]) for step_id, label in NUMERICAL_STEPS]
 
-    def _selectable_items(self) -> list[QTreeWidgetItem]:
-        items: list[QTreeWidgetItem] = []
+    def _defaults_text(self) -> str:
+        return (
+            f"Layers, materials, and the solver stay at the plugin defaults. "
+            f"Surficial: {SURFICIAL_SUBLAYERS} log-proportional sublayers, material {DEFAULT_GWF_MATERIAL}. "
+            f"Bedrock: {BEDROCK_SUBLAYERS} uniform sublayers, "
+            f"base {BEDROCK_EXTENSION_M:g} m below the surficial base, material {DEFAULT_GWF_BEDROCK_MATERIAL}. "
+            f"SWF material {DEFAULT_SWF_MATERIAL}. "
+            f"CLN material {DEFAULT_CLN_MATERIAL}, channel width {CLN_CHANNEL_WIDTH_M:g} m. "
+            f"Solver SMS set {DEFAULT_SMS_SET}. "
+            "Stress periods and output times follow the recharge choice."
+        )
 
-        def walk(item: QTreeWidgetItem) -> None:
-            if item.data(0, _PAGE_ROLE) is not None:
-                items.append(item)
-            for index in range(item.childCount()):
-                walk(item.child(index))
+    def _project_on_disk(self) -> Path | None:
+        loaded = self.wizard.loaded
+        if loaded is not None and loaded.yaml_path.is_file():
+            return loaded.yaml_path
+        text = getattr(self, "project_path", "") or ""
+        if not text:
+            return None
+        path = Path(text)
+        return path if path.is_file() else None
 
-        for index in range(self.tree.topLevelItemCount()):
-            walk(self.tree.topLevelItem(index))
-        return items
+    def _ensure_project(self, *, announce: bool = True) -> bool:
+        """Load the header project file, or write one from Project Setup and the boundary.
 
-    def _on_tree_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
-        if item.data(0, _PAGE_ROLE) is None and item.childCount():
-            self.tree.setCurrentItem(item.child(0))
-
-    def _on_section(self, current: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None = None) -> None:
-        if current is None:
-            return
-        page = current.data(0, _PAGE_ROLE)
-        if page is None:
-            if current.childCount():
-                self.tree.setCurrentItem(current.child(0))
-            return
-        self.page_stack.setCurrentIndex(int(page))
-        section_id = current.data(0, _SECTION_ROLE)
-        active = section_id in _MESH_ACTIVITY
-        self.mesh.progress.setVisible(active)
-        self.mesh.log.setVisible(active)
-        items = self._selectable_items()
+        A file already in the header is left as it is. Saving again from the wizard
+        would replace meshes and models the mesh page has written.
+        """
+        existing = self._project_on_disk()
+        if existing is not None:
+            if self.mesh.project is None:
+                self.set_project_path(str(existing), source="header", force=True)
+            return True
+        page = self.wizard.project_page
+        missing: list[str] = []
+        if not page.name.text().strip():
+            missing.append("project name")
+        if not page.output.filePath().strip():
+            missing.append("output folder")
+        if missing:
+            if announce:
+                if len(missing) == 1:
+                    what = f"the {missing[0]}"
+                else:
+                    what = "the project name and the output folder"
+                QMessageBox.warning(
+                    self.model_window or self,
+                    "Project file",
+                    f"Set {what} on Conceptual Model, Project, before this step. "
+                    "The project file is written from those fields and from the boundary.",
+                )
+            return False
+        typed = self.mesh.mesh_name()
         try:
-            index = items.index(current)
-        except ValueError:
-            return
-        self.back_button.setEnabled(index > 0)
-        self.next_button.setEnabled(index < len(items) - 1)
-        if section_id == "gwf":
-            self._refresh_run_summary()
+            project = self.wizard.build_project()
+            path = project.save()
+        except (OSError, ValueError, TypeError) as exc:
+            if announce:
+                QMessageBox.warning(self, "Project file", str(exc))
+            return False
+        self.set_project_path(str(path), source="gate", force=True)
+        if typed and self.mesh.mesh_name() != typed:
+            self.mesh.name.setEditText(typed)
+            self.mesh.show_preview()
+        return True
 
-    def _step(self, delta: int) -> None:
-        items = self._selectable_items()
-        current = self.tree.currentItem()
-        if current not in items:
-            return
-        index = items.index(current) + delta
-        if 0 <= index < len(items):
-            self.tree.setCurrentItem(items[index])
+    def start_fresh(self, *, focus_name: bool = False) -> None:
+        """Drop any remembered project so a new model asks for name, description, and location.
 
-    def show_section(self, section_id: str) -> None:
-        item = self._section_items.get(section_id)
-        if item is None:
-            return
-        self.tree.setCurrentItem(item)
-        self.tree.scrollToItem(item)
-        page_index = item.data(0, _PAGE_ROLE)
-        if page_index is None:
-            return
-        page = self.page_stack.widget(int(page_index))
-        if isinstance(page, QScrollArea):
-            page.verticalScrollBar().setValue(0)
-
-    def start_fresh(self) -> None:
-        """Drop any remembered project so a new model asks for name, description, and location."""
+        A blank window leaves focus on New project. The New project button passes
+        ``focus_name`` so the cursor moves to the name after the form is cleared.
+        """
         self._syncing = True
         try:
-            self.yaml.blockSignals(True)
-            self.yaml.setFilePath("")
-            self.yaml.blockSignals(False)
+            self.project_path = ""
             for dialog in (self.mesh, self.focus, self.wells, self.obs, self.streams, self.build):
                 dialog.yaml.blockSignals(True)
                 dialog.yaml.setFilePath("")
@@ -729,6 +1012,7 @@ class DefineModelDialog(QDialog):
             wizard = self.wizard
             wizard.loaded = None
             project = wizard.project_page
+            project.clear_rough()
             project.name.clear()
             project.description.clear()
             project.output.setFilePath("")
@@ -753,11 +1037,35 @@ class DefineModelDialog(QDialog):
             data.folder.setFilePath("")
             data.set_rows([])
             data.scanned_folder = ""
+            src = wizard.sources_page
+            for widget in (
+                src.dem_30,
+                src.include_streams,
+                src.include_lakes,
+                src.include_dams,
+                src.include_climate,
+            ):
+                widget.blockSignals(True)
+            src.dem_30.setChecked(True)
+            src.include_streams.setChecked(False)
+            src.include_lakes.setChecked(False)
+            src.include_dams.setChecked(False)
+            src.include_climate.setChecked(False)
+            for widget in (
+                src.dem_30,
+                src.include_streams,
+                src.include_lakes,
+                src.include_dams,
+                src.include_climate,
+            ):
+                widget.blockSignals(False)
+            src._dem_product_changed()
+            self.mesh.manual_box.setEnabled(False)
             wizard.update_rubber_bands()
         finally:
             self._syncing = False
-        self.show_section("project_setup")
-        self.wizard.project_page.name.setFocus()
+        if focus_name:
+            self.wizard.project_page.name.setFocus()
 
     def focus_write(self) -> None:
         self.write_button.setFocus()
@@ -771,12 +1079,6 @@ class DefineModelDialog(QDialog):
             self.wizard.run_page.initializePage()
         except (RuntimeError, ValueError, TypeError):
             pass
-
-    def _refresh_heads(self) -> None:
-        self.swf_heads.setText(
-            "Same choice as Groundwater Flow, Initial Conditions: "
-            f"{self.build.initial_heads.currentText()}."
-        )
 
     def _refresh_climate_notes(self) -> None:
         mode = self.build.climate.currentData()
@@ -800,10 +1102,7 @@ class DefineModelDialog(QDialog):
             return
         self._syncing = True
         try:
-            if source != "header" and self.yaml.filePath() != path:
-                self.yaml.blockSignals(True)
-                self.yaml.setFilePath(path)
-                self.yaml.blockSignals(False)
+            self.project_path = path
             if source != "wizard" and Path(path).is_file():
                 self.wizard.load_yaml_path(path, notify_host=False)
             for dialog in (self.mesh, self.focus, self.wells, self.obs, self.streams, self.build):
@@ -832,6 +1131,9 @@ class DefineModelDialog(QDialog):
         if self.wizard.run_page.task is not None:
             self.wizard.run_page.cancel()
             busy = True
+        if self.wizard.project_page.gather_busy():
+            self.wizard.project_page.cancel_gather()
+            busy = True
         if not busy:
             self.close()
 
@@ -843,8 +1145,16 @@ class DefineModelDialog(QDialog):
         self._remember_output_folder()
         super().hideEvent(event)
 
-    def closeEvent(self, event) -> None:  # noqa: N802
-        self._remember_output_folder()
+    def _cleanup_session(self) -> None:
+        if getattr(self, "_cleaning", False):
+            return
+        self._cleaning = True
+        try:
+            self._cleanup_parts()
+        finally:
+            self._cleaning = False
+
+    def _cleanup_parts(self) -> None:
         for part in (self.mesh, self.focus, self.build):
             persist = getattr(part, "persist_settings", None)
             if persist is not None:
@@ -853,4 +1163,16 @@ class DefineModelDialog(QDialog):
             cleanup = getattr(part, "cleanup", None)
             if cleanup is not None:
                 cleanup()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._remember_output_folder()
+        for window in (self.raw_window, self.model_window):
+            if window is not None:
+                window.close()
+        self._cleanup_session()
+        for name in ("_raw_shell", "_model_shell"):
+            shell = getattr(self, name, None)
+            if shell is not None:
+                shell.deleteLater()
+                setattr(self, name, None)
         super().closeEvent(event)

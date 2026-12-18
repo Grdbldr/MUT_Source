@@ -118,6 +118,7 @@ module MUSG !
     character(MAX_INST) :: GWFInitialHeadFromTecplotFile_CMD	        =   'gwf initial head from tecplot file'
     character(MAX_INST) :: GWFInitialHeadEqualsSurfaceElevation_CMD	    =   'gwf initial head equals surface elevation'
     character(MAX_INST) :: CLNInitialHeadEqualsSurfaceElevation_CMD	    =   'cln initial head equals surface elevation'
+    character(MAX_INST) :: CLNInitialHeadEqualsNearestGWFCell_CMD       =   'cln initial head equals nearest gwf cell'
 
     character(MAX_INST) :: AssignStartingDepthtoSWF_CMD	                =   'swf initial depth'
     character(MAX_INST) :: SWFInitialHeadFromTecplotFile_CMD	        =   'swf initial head from tecplot file'
@@ -148,6 +149,8 @@ module MUSG !
     character(MAX_INST) :: AssignCriticalDepthtoSWF_CMD         =   'swf critical depth'
     character(MAX_INST) :: AssignCriticalDepthtoCellsSide1_CMD	=   'swf critical depth with sidelength1'
     character(MAX_INST) :: AssignDRTtoSWF_CMD                   =   'swf drain return'
+    character(MAX_INST) :: AssignDRTName_CMD                    =   'drain return name'
+    character(MAX_INST) :: AssignDRTElev_CMD                    =   'drain return elevation'
     character(MAX_INST) :: AssignSWBCZoneName_CMD	            =   'swbc zone name'
     character(MAX_INST) :: AssignCHDtoCLN_CMD                   =   'cln constant head'
     character(MAX_INST) :: AssignWELtoCLN_CMD		            =   'cln well'
@@ -527,7 +530,7 @@ module MUSG !
                         do i=2,Modflow.nPeriods
                             if(modflow.iCHD>0 .and. Modflow%nTransCHD==0) write(modflow.iCHD,'(i10)') -1
                             if(modflow.iDRN>0) write(modflow.iDRN,'(i10)') -1
-                            if(modflow%iDRT>0) write(modflow%iDRT,'(i10)') -1
+                            if(modflow%iDRT>0 .and. .not. Modflow%DRTElevByPeriod) write(modflow%iDRT,'(i10)') -1
                             if(modflow.iRCH>0) write(modflow.iRCH,'(i10)') -1
                             if(modflow.iWel>0) write(modflow.iWel,'(3(i10))') -1, 0 -1
                             if(modflow.iSWBC>0) write(modflow.iSWBC,'(i10)') -1
@@ -747,6 +750,7 @@ module MUSG !
             else if(index(instruction, GWFInitialHeadFromTecplotFile_CMD)  /= 0 .or. &
                     index(instruction, GWFInitialHeadEqualsSurfaceElevation_CMD) /= 0 .or. &
                     index(instruction, CLNInitialHeadEqualsSurfaceElevation_CMD) /= 0 .or. &
+                    index(instruction, CLNInitialHeadEqualsNearestGWFCell_CMD) /= 0 .or. &
                     index(instruction, InitialHeadFunctionOfZtoGWF_CMD) /= 0 .or. &
                     index(instruction, InitialHeadFromDepthSatToGWF_CMD) /= 0) then
                 call HandleInitialConditionInstruction(instruction, FNumMUT, ActiveDomain, Modflow)
@@ -771,6 +775,8 @@ module MUSG !
                     index(instruction, AssignGSTRtoSWF_CMD) /= 0 .or. &
                     index(instruction, AssignWELtoSWF_CMD) /= 0 .or. &
                     index(instruction, AssignDRTtoSWF_CMD) /= 0 .or. &
+                    index(instruction, AssignDRTName_CMD) /= 0 .or. &
+                    index(instruction, AssignDRTElev_CMD) /= 0 .or. &
                     index(instruction, AssignCriticalDepthtoSWF_CMD) /= 0 .or. &
                     index(instruction, AssignCriticalDepthtoCellsSide1_CMD) /= 0 .or. &
                     index(instruction, AssignSWBCZoneName_CMD) /= 0 .or. &
@@ -2713,6 +2719,8 @@ module MUSG !
     !   - InitialHeadFromCSVFile
     !   - GWFInitialHeadFromTecplotFile
     !   - GWFInitialHeadEqualsSurfaceElevation
+    !   - CLNInitialHeadEqualsSurfaceElevation
+    !   - CLNInitialHeadEqualsNearestGWFCell
     !   - InitialHeadFunctionOfZtoGWF
     !   - InitialHeadFromDepthSatToGWF
     !   - SWFInitialHeadFromTecplotFile
@@ -3066,7 +3074,7 @@ module MUSG !
         type (ModflowProject) Modflow
         type(ModflowDomain) domain
         
-        integer(i4) :: i
+        integer(i4) :: i, nameId
         character(MAX_STR) :: FName
         
         If(allocated(domain%cell)) then
@@ -3246,6 +3254,29 @@ module MUSG !
                 call FreeUnit(FNum)
             end if
 
+            if(domain%nDRTCells > 0) then
+                ! One numeric zone per dam. Tecplot 2018 reads point values as numbers, so the
+                ! dam name is the zone title rather than a quoted data column.
+                FName=trim(Modflow.MUTPrefix)//'o.'//trim(Modflow.Prefix)//'.'//trim(domain%name)//'_DRT.tecplot.dat'
+
+                call OpenAscii(FNum,FName)
+                call Msg('  ')
+                call Msg(FileCreateSTR//'Tecplot file: '//trim(FName))
+                write(FNum,'(a)') 'Title = " Modflow '//trim(domain%name)//' DRT"'
+
+                VarSTR='variables="X","Y","Z","Role"'
+                nVar=4
+
+                write(FNum,'(a)') trim(VarSTR)
+
+                do nameId=1,Modflow%nDRTNames
+                    call WriteDRTZone(FNum, Modflow, domain, nameId)
+                end do
+                call WriteDRTZone(FNum, Modflow, domain, 0)
+
+                call FreeUnit(FNum)
+            end if
+
             if(domain%nWELCells > 0) then
                 FName=trim(Modflow.MUTPrefix)//'o.'//trim(Modflow.Prefix)//'.'//trim(domain%name)//'_WEL.tecplot.dat'
             
@@ -3298,6 +3329,102 @@ module MUSG !
 
             
         end if
+        contains
+
+        logical function CellIsDRTName(domain, iCell, nameId)
+            implicit none
+            type(ModflowDomain) :: domain
+            integer(i4), intent(in) :: iCell, nameId
+            integer(i4) :: id
+
+            CellIsDRTName = .false.
+            if(.not. bcheck(domain%cell(iCell)%is,DrainReturn)) return
+            id = 0
+            if(allocated(domain%DrainReturnNameID)) id = domain%DrainReturnNameID(iCell)
+            CellIsDRTName = id == nameId
+        end function CellIsDRTName
+
+        logical function FirstDRTRecipient(domain, iCell)
+            ! First sink of this dam that uses this recipient cell.
+            implicit none
+            type(ModflowDomain) :: domain
+            integer(i4), intent(in) :: iCell
+            integer(i4) :: j, iRet, nameId, jRet, jName
+
+            FirstDRTRecipient = .false.
+            if(.not. allocated(domain%DrainReturnRecipient)) return
+            iRet = domain%DrainReturnRecipient(iCell)
+            if(iRet < 1 .or. iRet > domain%nCells) return
+            nameId = 0
+            if(allocated(domain%DrainReturnNameID)) nameId = domain%DrainReturnNameID(iCell)
+            do j=1,iCell-1
+                if(.not. bcheck(domain%cell(j)%is,DrainReturn)) cycle
+                jRet = domain%DrainReturnRecipient(j)
+                jName = 0
+                if(allocated(domain%DrainReturnNameID)) jName = domain%DrainReturnNameID(j)
+                if(jRet == iRet .and. jName == nameId) return
+            end do
+            FirstDRTRecipient = .true.
+        end function FirstDRTRecipient
+
+        subroutine WriteDRTZone(FOut, Modflow, domain, nameId)
+            ! Numeric scatter zone. The dam name is the zone title.
+            implicit none
+            integer(i4), intent(in) :: FOut, nameId
+            type(ModflowProject) :: Modflow
+            type(ModflowDomain) :: domain
+            integer(i4) :: i, k, iRet, nPts, n, m
+            character(MAX_LBL) :: dname
+            character(MAX_STR) :: title
+
+            nPts = 0
+            do i=1,domain%nCells
+                if(.not. CellIsDRTName(domain, i, nameId)) cycle
+                nPts = nPts + 1
+                if(FirstDRTRecipient(domain, i)) nPts = nPts + 1
+            end do
+            if(nPts < 1) return
+
+            if(nameId > 0 .and. nameId <= Modflow%nDRTNames) then
+                dname = adjustl(Modflow%DRTName(nameId))
+            else
+                dname = 'DRT'
+            end if
+            n = len_trim(dname)
+            title = ' '
+            title(1:1) = '"'
+            m = 1
+            do k=1,n
+                if(dname(k:k) == '"') then
+                    if(m + 2 >= MAX_STR) exit
+                    title(m+1:m+2) = '""'
+                    m = m + 2
+                else
+                    if(m + 1 >= MAX_STR) exit
+                    m = m + 1
+                    title(m:m) = dname(k:k)
+                end if
+            end do
+            if(m < MAX_STR) then
+                m = m + 1
+                title(m:m) = '"'
+            end if
+
+            write(ZoneSTR,'(a,i8,a)') 'ZONE i=', nPts, ', t='//trim(title)//', datapacking=point'
+            write(FOut,'(a)') trim(ZoneSTR)
+
+            do i=1,domain%nCells
+                if(.not. CellIsDRTName(domain, i, nameId)) cycle
+                write(FOut,'(3('//FMT_R8//'),i6)') domain%cell(i)%x, domain%cell(i)%y, domain%cell(i)%z, 1
+            end do
+            do i=1,domain%nCells
+                if(.not. CellIsDRTName(domain, i, nameId)) cycle
+                if(.not. FirstDRTRecipient(domain, i)) cycle
+                iRet = domain%DrainReturnRecipient(i)
+                write(FOut,'(3('//FMT_R8//'),i6)') domain%cell(iRet)%x, domain%cell(iRet)%y, domain%cell(iRet)%z, 2
+            end do
+        end subroutine WriteDRTZone
+
     end subroutine ModflowDomainScatterToTecplot
     
     subroutine ModflowObservationPointsFile(Modflow)
@@ -3380,7 +3507,7 @@ module MUSG !
                 'hyd ', 'SFR ', 'MDT ', 'GAGE', 'LVDA', 'SYF ', 'lmt6',&  ! 49
                 'MNW1', 'CHDZ', '    ', 'KDEP', 'SUB ', 'UZF ', 'gwm ',&  ! 56
                 'SWT ', 'PATH', 'PTH ', '    ', '    ', '    ', '    ',&  ! 63
-                'TVM ', 'SWF ', 'SWBC', 'OBPT', 'GSTR', 'VEL ', 'SWBZ', 'HYDG', 29*'    '/
+                'TVM ', 'SWF ', 'SWBC', 'OBPT', 'GSTR', 'VEL ', 'SWBZ', 'HYDG', 'DRTZ', 28*'    '/
         integer(i4) :: maxunit, nc 
 
         INCLUDE 'openspec.inc'
@@ -3496,7 +3623,8 @@ module MUSG !
         Modflow.iGSTR =iunit(68)
         Modflow.iVELPkg =iunit(69)
         Modflow.iSWBCZONE =iunit(70)
-        do i=1,70
+        Modflow.iDRTZONE =iunit(72)
+        do i=1,72
             if(iunit(i) > 0) then
                 file_open_flag(iunit(i)) = .true.
             end if
@@ -3778,6 +3906,12 @@ module MUSG !
             call ReadSWBC2(Modflow) ! based on modflow routine SWF2BC1U1RP
             call ReadSWBCZone(Modflow)
         end if
+
+        IF(Modflow.iDRTZONE/=0) THEN
+            call Msg(' ')
+            call Msg('-------Read data from DRTZ:')
+            call ReadDRTZone(Modflow)
+        end if
         
         IF(Modflow.iSMS/=0) THEN
             !C------------------------------------------------------------------------
@@ -3969,6 +4103,12 @@ module MUSG !
             VarSTR=trim(VarSTR)//'"'//trim(domain%name)//' to DRAINS",'
             nVar=nVar+1
         end if
+        if(allocated(domain%Cbb_DRTZone)) then
+            do j=1,size(domain%Cbb_DRTZone,3)
+                VarSTR=trim(VarSTR)//'"'//trim(domain%name)//' to '//trim(adjustl(Modflow%DRTZoneLabel(j)))//'",'
+                nVar=nVar+1
+            end do
+        end if
         if(allocated(domain%cbb_CLN)) then
             VarSTR=trim(VarSTR)//'"'//trim(domain%name)//' to CLN",'
             nVar=nVar+1
@@ -4088,6 +4228,12 @@ module MUSG !
             write(FNum,'(a)') '# cbb_DRAINS'
             write(FNum,'(10('//FMT_R4//'))') (domain%cbb_DRAINS(i,1),i=1,domain%nCells)
         end if
+        if(allocated(domain%Cbb_DRTZone)) then
+            do k=1,size(domain%Cbb_DRTZone,3)
+                write(FNum,'(a)') '# cbb_DRT zone '//trim(adjustl(Modflow%DRTZoneLabel(k)))
+                write(FNum,'(10('//FMT_R4//'))') (domain%Cbb_DRTZone(i,1,k),i=1,domain%nCells)
+            end do
+        end if
         if(allocated(domain%cbb_CLN)) then
             write(FNum,'(a)') '# cbb_CLN'
             write(FNum,'(10('//FMT_R4//'))') (domain%cbb_CLN(i,1),i=1,domain%nCells)
@@ -4196,6 +4342,12 @@ module MUSG !
             if(allocated(domain%cbb_DRAINS)) then
                 write(FNum,'(a)') '# cbb_DRAINS'
                 write(FNum,'(10('//FMT_R4//'))') (domain%cbb_DRAINS(i,j),i=1,domain%nCells)
+            end if
+            if(allocated(domain%Cbb_DRTZone)) then
+                do k=1,size(domain%Cbb_DRTZone,3)
+                    write(FNum,'(a)') '# cbb_DRT zone '//trim(adjustl(Modflow%DRTZoneLabel(k)))
+                    write(FNum,'(10('//FMT_R4//'))') (domain%Cbb_DRTZone(i,j,k),i=1,domain%nCells)
+                end do
             end if
             if(allocated(domain%cbb_CLN)) then
                 write(FNum,'(a)') '# cbb_CLN'
@@ -4315,6 +4467,11 @@ module MUSG !
             if (allocated(domain%cbb_ET)) call TecIO_WriteR4(domain%nCells, domain%cbb_ET(:,itime))
             if (allocated(domain%cbb_WELLS)) call TecIO_WriteR4(domain%nCells, domain%cbb_WELLS(:,itime))
             if (allocated(domain%cbb_DRAINS)) call TecIO_WriteR4(domain%nCells, domain%cbb_DRAINS(:,itime))
+            if (allocated(domain%Cbb_DRTZone)) then
+                do i = 1, size(domain%Cbb_DRTZone,3)
+                    call TecIO_WriteR4(domain%nCells, domain%Cbb_DRTZone(:,itime,i))
+                end do
+            end if
             if (allocated(domain%cbb_CLN)) call TecIO_WriteR4(domain%nCells, domain%cbb_CLN(:,itime))
             if (allocated(domain%cbb_SWF)) call TecIO_WriteR4(domain%nCells, domain%cbb_SWF(:,itime))
             if (allocated(domain%cbb_GWF)) then
@@ -10155,6 +10312,39 @@ module MUSG !
       Modflow%nSWBCZones=nz
       RETURN
       END SUBROUTINE ReadSWBCZone
+!------------------------------------------------------------------
+      SUBROUTINE ReadDRTZone(modflow)! based on GWF2DRT8U1ZONEAR
+!     READ NAMED DRAIN-RETURN ZONE BUDGET LABELS (id -> 16-char name)
+      USE GLOBAL,      ONLY:IOUT
+      implicit none
+      type (ModflowProject) Modflow
+      CHARACTER*400 LINE
+      integer(i4) :: in, lloc, istart, istop, n, iz, id, nz
+      real(sp) :: r
+
+      in=modflow.iDRTZONE
+      iout=FNumEco
+      Modflow%nDRTNames=0
+      if(in <= 0) return
+      CALL URDCOM(IN,IOUT,LINE)
+      LLOC=1
+      CALL URWORD(LINE,LLOC,ISTART,ISTOP,2,nz,R,IOUT,IN)
+      if(nz <= 0) return
+      if(nz > 100) call ErrMsg('DRTZ: more than 100 drain-return zones')
+      Modflow%DRTZoneLabel(:)=' '
+      do iz=1,nz
+          READ(IN,'(a)') LINE
+          LLOC=1
+          CALL URWORD(LINE,LLOC,ISTART,ISTOP,2,id,R,IOUT,IN)
+          CALL URWORD(LINE,LLOC,ISTART,ISTOP,0,n,R,IOUT,IN)
+          if(id < 1 .or. id > nz) call ErrMsg('DRTZ: zone id out of range')
+          n=min(16,ISTOP-ISTART+1)
+          if(n > 0) Modflow%DRTZoneLabel(id)=LINE(ISTART:ISTART+n-1)
+          call Msg('DRT zone '//trim(Modflow%DRTZoneLabel(id)))
+      end do
+      Modflow%nDRTNames=nz
+      RETURN
+      END SUBROUTINE ReadDRTZone
      
 !------------------------------------------------------------------
       SUBROUTINE ReadRCH_StressPeriods(Modflow)
@@ -13423,7 +13613,7 @@ module MUSG !
         character*16  :: CompName(100)
         real(sp), allocatable :: dummy(:)
         character(16) :: lctext, lczone
-        integer(i4) :: iz, izSWBC
+        integer(i4) :: iz, izSWBC, izDRT
         
         
         !real(sp) :: rmin
@@ -13491,7 +13681,26 @@ module MUSG !
                             if(trim(lctext)==trim(lczone)) izSWBC=iz
                         end do
                     end if
-                    if(izSWBC > 0 .or. index(text,'SWBC') .ne.0) then
+                    izDRT=0
+                    if(Modflow%nDRTNames > 0) then
+                        lctext=adjustl(text)
+                        call LwrCse(lctext)
+                        do iz=1,Modflow%nDRTNames
+                            lczone=adjustl(Modflow%DRTZoneLabel(iz))
+                            call LwrCse(lczone)
+                            if(trim(lctext)==trim(lczone)) izDRT=iz
+                        end do
+                    end if
+                    if(izDRT > 0) then
+                        if(.not. allocated(domain%Cbb_DRTZone)) then
+                            allocate(domain%Cbb_DRTZone(NVAL,Modflow.ntime,Modflow%nDRTNames))
+                            domain%Cbb_DRTZone=0
+                        end if
+                        allocate(dummy(NVAL))
+                        read(FNum,err=9400,end=9400) (dummy(I),I=1,NVAL)
+                        domain%Cbb_DRTZone(:,j,izDRT)=dummy(:)
+                        deallocate(dummy)
+                    else if(izSWBC > 0 .or. index(text,'SWBC') .ne.0) then
                         if(.not. allocated(domain%cbb_SWBC)) then
 	                        allocate(domain%cbb_SWBC(NVAL,Modflow.ntime))
                             domain%cbb_SWBC=0

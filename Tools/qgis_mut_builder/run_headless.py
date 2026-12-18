@@ -64,7 +64,7 @@ if str(_HERE) not in sys.path:
 from core import boundary as bnd  # noqa: E402
 from core.geo import MAX_GRID_CELLS, GridTooLargeError, utm_epsg  # noqa: E402
 from core.inventory import scan_folder  # noqa: E402
-from core.pipeline import run_pipeline  # noqa: E402
+from core.pipeline import parts_for, run_pipeline  # noqa: E402
 from core.project import DataFile, Project  # noqa: E402
 from core.providers import default_provider_ids  # noqa: E402
 
@@ -105,6 +105,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("yaml", type=Path)
     run.add_argument("--no-qgz", action="store_true", help="Skip writing the .qgz QGIS project")
     run.add_argument("--refresh", action="store_true", help="Ignore cached downloads")
+    run.add_argument(
+        "--component",
+        default="everything",
+        choices=(
+            "everything",
+            "gauges",
+            "climate",
+            "streams",
+            "streams_gauges",
+            "lakes",
+            "dams",
+            "surfaces",
+        ),
+        help="Download one piece (default: everything). A single piece leaves sources.json and the report in place, except surfaces",
+    )
+    run.add_argument(
+        "--download-discharge",
+        action="store_true",
+        help="With --component gauges, download daily discharge even when more than 40 stations are inside the region",
+    )
     _large_grid_arg(run)
     _lake_args(run)
 
@@ -266,10 +286,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     bu.add_argument(
         "--initial-heads",
         choices=("hydro", "surface", "restart"),
-        default="hydro",
+        default="surface",
         help=(
-            "GWF/SWF initial conditions: drain-anchored hydro (default), legacy surface elevation "
-            "+ thin film, or starting heads copied or 3D-kriged from --restart-source"
+            "GWF/SWF initial conditions: legacy surface elevation + thin film (default), "
+            "drain-anchored hydro, or starting heads copied or 3D-kriged from --restart-source"
         ),
     )
     bu.add_argument(
@@ -310,22 +330,33 @@ def _stream_args(parser: argparse.ArgumentParser, help_text: str, default: str |
         help=f"{help_text}: auto (Ontario Hydro Network, NHDPlus HR, then OpenStreetMap), ohn, nhdplus, osm, or dem",
     )
     parser.add_argument("--stream-levels", type=int, default=2, help="1 = main river only, 2 = and its tributaries, ... (default 2)")
-    parser.add_argument("--stream-min-km", type=float, default=5.0, help="Shortest stream kept, inside the boundary (default 5 km)")
+    parser.add_argument(
+        "--stream-min-km",
+        type=float,
+        default=None,
+        help="Shortest stream kept, inside the boundary (default: 10%% of sqrt(model-boundary area in km2))",
+    )
     parser.add_argument("--stream-spacing-m", type=float, default=0.0, help="Stream node spacing (default: boundary spacing)")
     parser.add_argument("--main-river", default="", help="Name of the main river (followed at confluences for level 1)")
     parser.add_argument("--canals", action="store_true", help="Include OpenStreetMap canals")
     parser.add_argument("--dem-threshold-km2", type=float, default=10.0, help="DEM streams: smallest drainage area (default 10 km2)")
 
 
-def _stream_options(args):
+def _stream_options(args, project=None):
     from core.project import StreamOptions
+    from core.streams import default_min_length_km, project_boundary_area_km2
 
     if not args.streams:
         return None
+    # None means the area-based default. An explicit 5 stays 5; that is not the saved-yaml sentinel.
+    length = args.stream_min_km
+    if length is None:
+        area = project_boundary_area_km2(project) if project is not None else None
+        length = default_min_length_km(area)
     return StreamOptions(
         source=args.streams,
         levels=args.stream_levels,
-        min_length_km=args.stream_min_km,
+        min_length_km=length,
         spacing_m=args.stream_spacing_m,
         main_river=args.main_river,
         include_canals=args.canals,
@@ -549,7 +580,7 @@ def _mesh(args, project: Project) -> int:
     from core.mesh import build_mesh, preview
     from core.project import MeshSpec
 
-    streams = _stream_options(args)
+    streams = _stream_options(args, project)
     mode = getattr(args, "stream_mode", None)
     if streams is not None and mode is None:
         mode = "cln"
@@ -620,7 +651,7 @@ def _ground_mesh(args, project: Project) -> int:
     from core.project import MeshSpec
 
     existing = project.get_mesh(args.name)
-    streams = None if args.no_streams else _stream_options(args)
+    streams = None if args.no_streams else _stream_options(args, project)
     spec = MeshSpec(
         name=args.name,
         boundary_spacing_m=args.spacing_m,
@@ -655,7 +686,7 @@ def _swf_mesh(args, project: Project) -> int:
     existing = project.get_mesh(args.name)
     if existing is None or existing.status != "built":
         raise SystemExit(f"Mesh '{args.name}' must already be built before swf-mesh.")
-    streams = _stream_options(args)
+    streams = _stream_options(args, project)
     if streams is not None:
         existing.streams = streams
         from core.mesh import preview_streams
@@ -701,7 +732,7 @@ def _streams(args, project: Project) -> int:
         name=args.name,
         boundary_spacing_m=args.spacing_m,
         boundary_tolerance_m=args.simplify_m,
-        streams=_stream_options(args),
+        streams=_stream_options(args, project),
     )
     network, path = preview_streams(project, spec, log=_log, refresh=args.refresh)
     for msg in network.warnings:
@@ -838,15 +869,39 @@ def main(argv: list[str] | None = None) -> int:
         return _focus_run(args, project)
 
     api_keys = {"opentopography": os.environ.get("OPENTOPOGRAPHY_API_KEY", "")}
+    component = getattr(args, "component", "everything") or "everything"
+    area_discharge = False
+    if component in ("gauges", "streams_gauges"):
+        from core.flows import AREA_DISCHARGE_CONFIRM, inventory_area_gauges, list_area_stations
+        from core.net import prepare_network
+
+        prepare_network()
+        stations = list_area_stations(project, _log, args.refresh)
+        count = len(stations)
+        _log(f"{count} station(s) inside the region.")
+        area_discharge = count > 0 and (count <= AREA_DISCHARGE_CONFIRM or args.download_discharge)
+        if not area_discharge:
+            inventory_area_gauges(
+                project, stations, download_daily=False, log=_log, refresh=args.refresh
+            )
+            if count > AREA_DISCHARGE_CONFIRM:
+                _log("Daily discharge skipped. Pass --download-discharge to fetch it.")
     try:
         result = run_pipeline(
-            project, api_keys=api_keys, log=_log, refresh=args.refresh, allow_large_grid=args.allow_large_grid
+            project,
+            api_keys=api_keys,
+            log=_log,
+            refresh=args.refresh,
+            allow_large_grid=args.allow_large_grid,
+            area_discharge=area_discharge,
+            component=component,
         )
     except GridTooLargeError as exc:
         raise SystemExit(f"ERROR: {exc}") from None
-    if not args.no_qgz:
+    if not args.no_qgz and "surfaces" in parts_for(component):
         _write_qgz(project, result)
-    _log(f"Report: {result.report_path}")
+    if result.report_path:
+        _log(f"Report: {result.report_path}")
     return 0 if result.ok else 1
 
 

@@ -104,7 +104,7 @@ The instruction to post-process the \mfus\ model after execution is:
          \begin{itemize}
             \item  Reads head, drawdown and cell-by-cell flow binary output files for each output time and writes the results to the file {\tt \_posto.modflow.GWF.tecplot.szplt} (one TecIO SZL file; all output times as zones on strand 1). Load that single file in 360 EX 2018 R2 and use time animation. With {\sf write ascii tecplot output} (must appear before this instruction) the same data are written as {\tt \_posto.modflow.GWF.tecplot.dat}. Restart instructions {\sf gwf initial head from tecplot file} and {\sf swf initial head from tecplot file} still require ASCII.
             \item  Reads Darcy and average-linear velocity binaries written by the \mfus\ \texttt{VEL} package and writes {\tt \_posto.modflow.GWF.Velocity.tecplot.szplt} with sequential 1-D arrays \texttt{Darcy Vx/Vy/Vz} and \texttt{Average Linear Vx/Vy/Vz} for Tecplot vector mapping; analogous files are written for \cln\ and \swf\ when those domains exist. With {\sf write ascii tecplot output} the velocity file is {\tt \_posto.modflow.GWF.Velocity.tecplot.dat}. Velocity Tecplot requires a USG-Transport build that supports NAM file type \texttt{VEL}.
-            \item scans the \mfus\ listing file, extracts volumetric budget data at each time step and writes the results to the file {\tt \_posto.modflow.VolumeBudget.tecplot.dat} (ASCII even when SZPLT is the default).
+            \item scans the \mfus\ listing file, extracts volumetric budget data at each time step and writes the results to the file {\tt \_posto.modflow.VolumeBudget.tecplot.dat} (ASCII even when SZPLT is the default). A named drain return adds \texttt{IN\_}{\em Label} and \texttt{OUT\_}{\em Label} columns, for example \texttt{IN\_Laurel\_Creek\_Dam} and \texttt{OUT\_Laurel\_Creek\_Dam}. The same label is a cell-by-cell variable {\em domain} to {\em Label} (such as \swf\ to \texttt{Laurel\_Creek\_Dam}) next to {\em domain} to DRAINS.
             \item scans the \mfus\ listing file for each solute {\tt MASS BUDGET} table and writes the mass rates to {\tt \_posto.modflow.MassBudget.tecplot.dat} (one Tecplot zone per solute, ASCII even when SZPLT is the default). A listing with no transport mass budget does not produce this file.
          \end{itemize}
     }
@@ -351,7 +351,7 @@ The tool does not overwrite hand-made \fpath{_build.lay} or \fpath{_post.lay} fi
         outline of the entire model, titled with the zone number and material name;
         the PDF places one zone per page in the Mesh chapter.
         The scatter layout has one frame per build-time point file
-        (\fpath{_CELLS}, \fpath{_CHD}, \fpath{_RCH}, \fpath{_SWBC}, \fpath{_DRN}, \fpath{_WEL}, \fpath{_OBS_scatter});
+        (\fpath{_CELLS}, \fpath{_CHD}, \fpath{_RCH}, \fpath{_SWBC}, \fpath{_DRN}, \fpath{_DRT}, \fpath{_WEL}, \fpath{_OBS_scatter});
         spheres of size 1.0, coloured by the optional fourth column when present.
         The results layout has one frame per post-processed field, plus velocity.
         Each observations layout covers one site with stacked frames filling the page

@@ -15,23 +15,56 @@ from qgis.core import (
     QgsFillSymbol,
     QgsLineSymbol,
     QgsMarkerSymbol,
+    QgsPalLayerSettings,
     QgsProject,
     QgsRasterBandStats,
     QgsRasterDataProvider,
+    QgsTextFormat,
     QgsRasterLayer,
+    QgsLayerTreeLayer,
     QgsRuleBasedRenderer,
     QgsSingleBandGrayRenderer,
     QgsSingleBandPseudoColorRenderer,
     QgsStyle,
     QgsVectorLayer,
+    QgsVectorLayerSimpleLabeling,
+    QgsWkbTypes,
 )
 
 OSM_URI = "type=xyz&url=https://tile.openstreetmap.org/{z}/{x}/{y}.png&zmax=19&zmin=0"
+# USGS Watershed Boundary Dataset. Layers 1–6 are the 2- through 12-digit units.
+# The service draws only the level that fits the current scale, so a single HUC8
+# layer is blank at a country-wide view. Covers the United States.
+WBD_URI = (
+    "crs='EPSG:3857' format='PNG32' layer='1,2,3,4,5,6' "
+    "url='https://hydro.nationalmap.gov/arcgis/rest/services/wbd/MapServer'"
+)
+RAW_GROUP = "Raw data"
+BOUNDARY_GROUP = "Model boundary"
+MANUAL_DAMS_GROUP = "Manual dams"
+RAW_ORDER = (
+    # The first entry is the top of the legend, so the outlines draw over the basemap.
+    "Watershed outlines",
+    "OpenStreetMap",
+    "Region of interest",
+    "Streams",
+    "Stream gauges",
+    "Lakes",
+    "Lake depth",
+    "Dams and control structures",
+    "Ground surface",
+    "Ground surface hillshade",
+    "Ground surface before bathymetry",
+    "Bedrock surface",
+    "Bedrock surface hillshade",
+    "Surficial thickness",
+)
+REFERENCE_NAMES = frozenset({"OpenStreetMap", "Watershed outlines"})
 
 LAYERS = (
-    ("surficial_thickness", "Surficial layer thickness (m)", "YlOrBr", False),
-    ("bedrock_bottom", "Bedrock surface (m)", "Viridis", False),
-    ("ground_top", "Ground surface (m)", "Spectral", True),
+    ("surficial_thickness", "Surficial thickness", "YlOrBr", False),
+    ("bedrock_bottom", "Bedrock surface", "Viridis", False),
+    ("ground_top", "Ground surface", "Spectral", True),
 )
 FOCUS_COLOUR = "230,120,0"
 
@@ -218,34 +251,269 @@ def release_focus_layers(qproject: QgsProject, project, focus) -> None:
     _flush_layer_handles()
 
 
+def _raw_group(qproject: QgsProject):
+    root = qproject.layerTreeRoot()
+    group = root.findGroup(RAW_GROUP)
+    if group is None:
+        group = root.insertGroup(0, RAW_GROUP)
+    return group
+
+
+def _drop_named(qproject: QgsProject, name: str) -> None:
+    group = qproject.layerTreeRoot().findGroup(RAW_GROUP)
+    if group is None:
+        return
+    for child in list(group.children()):
+        layer = child.layer()
+        if layer is not None and layer.name() == name:
+            qproject.removeMapLayer(layer.id())
+
+
+def _raw_index(group, name: str) -> int:
+    """Index that keeps ``name`` in RAW_ORDER among the layers already in the group."""
+    rank = {title: index for index, title in enumerate(RAW_ORDER)}
+    target = rank.get(name, len(RAW_ORDER))
+    index = 0
+    for child in group.children():
+        layer = child.layer()
+        child_name = layer.name() if layer is not None else ""
+        if rank.get(child_name, len(RAW_ORDER)) <= target:
+            index += 1
+    return index
+
+
+def _add_raw(qproject: QgsProject, layer, visible: bool = True):
+    if not layer.isValid():
+        return None
+    _drop_named(qproject, layer.name())
+    group = _raw_group(qproject)
+    # addMapLayer(..., False) keeps the layer out of the legend. A new tree node is
+    # inserted at the ordered index. Removing a node and adding it again deletes the
+    # layer, because the open project drops registry layers that leave the tree.
+    qproject.addMapLayer(layer, False)
+    node = QgsLayerTreeLayer(layer)
+    group.insertChildNode(_raw_index(group, layer.name()), node)
+    node.setItemVisibilityChecked(visible)
+    group.setExpanded(True)
+    return layer
+
+
+def add_reference_layer(qproject: QgsProject, kind: str):
+    """OpenStreetMap, or US watershed outlines, as the first child of the Raw data group."""
+    if kind == "watershed":
+        layer = QgsRasterLayer(WBD_URI, "Watershed outlines", "arcgismapserver")
+    else:
+        layer = QgsRasterLayer(OSM_URI, "OpenStreetMap", "wms")
+    return _add_raw(qproject, layer, True)
+
+
 def release_surfaces_layers(qproject: QgsProject, project) -> None:
-    """Unload regional surface layers so a wizard re-run can rewrite GeoTIFFs and lake files."""
+    """Unload downloaded layers so a new gather can rewrite the files. The reference map stays."""
     _remove_group(qproject, f"{project.name} surfaces")
+    _remove_group(qproject, f"{project.name} project area")
+    _remove_group(qproject, f"{project.name} dams and control structures")
+    _remove_group(qproject, BOUNDARY_GROUP)
+    group = qproject.layerTreeRoot().findGroup(RAW_GROUP)
+    if group is not None:
+        for child in list(group.children()):
+            layer = child.layer()
+            if layer is not None and layer.name() not in REFERENCE_NAMES:
+                qproject.removeMapLayer(layer.id())
     paths = [project.surfaces_dir]
     if project.boundary_file:
         paths.append(Path(project.boundary_file))
+    from .dams import inventory_geojson
+    from .streams import raw_streams_path
+
+    paths.append(inventory_geojson(project))
+    paths.append(raw_streams_path(project))
     release_paths(qproject, paths)
     _flush_layer_handles()
 
 
-def populate(qproject: QgsProject, project, result, add_basemap: bool = True) -> list:
-    """Add styled output layers (and boundary files) to ``qproject`` under a "<name> surfaces" group."""
-    release_surfaces_layers(qproject, project)
-    root = qproject.layerTreeRoot()
-    group = root.insertGroup(0, f"{project.name} surfaces")
+def _add_model_boundary(qproject: QgsProject, project) -> list:
+    if not project.has_boundary or not project.boundary_file:
+        return []
+    path = Path(project.boundary_file)
+    if not path.is_file():
+        return []
+    _remove_group(qproject, BOUNDARY_GROUP)
+    layer = _outline(path, "Model boundary", "26,150,65", "0.8")
+    if not layer.isValid():
+        return []
+    # The file is EPSG:4326 GeoJSON. Without a CRS, QGIS treats the degrees as
+    # project metres and the outline is drawn far from the map.
+    if layer.crs().authid() != "EPSG:4326":
+        layer.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+    group = qproject.layerTreeRoot().insertGroup(0, BOUNDARY_GROUP)
+    qproject.addMapLayer(layer, False)
+    group.addLayer(layer)
+    return [layer]
+
+
+def release_model_boundary(qproject: QgsProject) -> None:
+    """Drop the Model boundary group so the GeoJSON can be rewritten."""
+    _remove_group(qproject, BOUNDARY_GROUP)
+    _flush_layer_handles()
+
+
+def show_model_boundary(qproject: QgsProject, project) -> list:
+    """Show the saved outline as its own Model boundary group, above Raw data."""
+    return _add_model_boundary(qproject, project)
+
+
+def show_raw_streams(qproject: QgsProject, project) -> list:
+    """Replace the Streams layer under Raw data."""
+    return _add_streams_layer(qproject, project)
+
+
+def show_control_structures(qproject: QgsProject, project) -> list:
+    """Replace the Dams and control structures layer under Raw data."""
+    return _add_dam_layer(qproject, project)
+
+
+def release_download_files(qproject: QgsProject, project, component: str) -> None:
+    """Unload the files this download will rewrite. A single piece leaves the other layers in place."""
+    if component in ("everything", "surfaces"):
+        release_surfaces_layers(qproject, project)
+        return
+    paths = []
+    if component == "gauges":
+        from .flows import area_gauges_path
+
+        paths.append(area_gauges_path(project))
+    elif component == "streams":
+        from .streams import raw_streams_path
+
+        paths.append(raw_streams_path(project))
+    elif component == "streams_gauges":
+        from .flows import area_gauges_path
+        from .streams import raw_streams_path
+
+        paths.append(area_gauges_path(project))
+        paths.append(raw_streams_path(project))
+    elif component == "lakes":
+        paths.append(project.surfaces_dir / "ground_top.tif")
+        paths.append(project.surfaces_dir / "lakes.geojson")
+        paths.append(project.surfaces_dir / "lake_depth.tif")
+    elif component == "dams":
+        from .dams import inventory_geojson
+
+        paths.append(inventory_geojson(project))
+    if paths:
+        release_paths(qproject, paths)
+        _flush_layer_handles()
+
+
+def _add_streams_layer(qproject: QgsProject, project) -> list:
+    from .streams import raw_streams_path
+
+    path = raw_streams_path(project)
+    if not path.is_file():
+        return []
+    layer = QgsVectorLayer(str(path), "Streams", "ogr")
+    if not layer.isValid():
+        return []
+    layer.renderer().setSymbol(QgsLineSymbol.createSimple({"color": "0,90,180", "width": "0.6", "capstyle": "round"}))
+    added = _add_raw(qproject, layer, True)
+    return [added] if added is not None else []
+
+
+def _add_dam_layer(qproject: QgsProject, project) -> list:
+    from .dams import inventory_geojson
+
+    path = inventory_geojson(project)
+    if not path.is_file():
+        return []
+    layer = QgsVectorLayer(str(path), "Dams and control structures", "ogr")
+    if not layer.isValid():
+        return []
+    rules = QgsRuleBasedRenderer.Rule(None)
+    known = QgsMarkerSymbol.createSimple({"name": "circle", "color": "20,70,140", "size": "3", "outline_style": "no"})
+    rules.appendChild(QgsRuleBasedRenderer.Rule(known, 0, 0, '"control_m" IS NOT NULL', "Control stage known"))
+    location = QgsMarkerSymbol.createSimple({"name": "circle", "color": "200,90,20", "size": "2.4", "outline_style": "no"})
+    rules.appendChild(QgsRuleBasedRenderer.Rule(location, 0, 0, '"control_m" IS NULL', "Location only"))
+    layer.setRenderer(QgsRuleBasedRenderer(rules))
+    added = _add_raw(qproject, layer, True)
+    return [added] if added is not None else []
+
+
+def show_manual_dams(qproject: QgsProject, project) -> list:
+    """Show digitized crest / spill / return under a Manual dams group."""
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY
+
+    from .manual_dams import load_manual_dams
+
+    _remove_group(qproject, MANUAL_DAMS_GROUP)
+    dams = load_manual_dams(project)
+    if not dams:
+        return []
+    crs = f"EPSG:{project.epsg}" if project.epsg else "EPSG:4326"
+    crests = QgsVectorLayer(f"LineString?crs={crs}&field=name:string&field=role:string", "Dam crests", "memory")
+    points = QgsVectorLayer(f"Point?crs={crs}&field=name:string&field=role:string", "Spill and return", "memory")
+    crest_feats = []
+    point_feats = []
+    for dam in dams:
+        if len(dam.crest_xy) >= 2:
+            feat = QgsFeature(crests.fields())
+            feat.setAttributes([dam.name, "crest"])
+            feat.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(x, y) for x, y in dam.crest_xy]))
+            crest_feats.append(feat)
+        if dam.spill_xy is not None:
+            feat = QgsFeature(points.fields())
+            feat.setAttributes([dam.name, "spill"])
+            feat.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(dam.spill_xy[0], dam.spill_xy[1])))
+            point_feats.append(feat)
+        if dam.return_xy is not None:
+            feat = QgsFeature(points.fields())
+            feat.setAttributes([dam.name, "return"])
+            feat.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(dam.return_xy[0], dam.return_xy[1])))
+            point_feats.append(feat)
+    if crest_feats:
+        crests.dataProvider().addFeatures(crest_feats)
+        crests.renderer().setSymbol(
+            QgsLineSymbol.createSimple({"color": "180,40,40", "width": "1.2", "capstyle": "round"})
+        )
+    if point_feats:
+        points.dataProvider().addFeatures(point_feats)
+        rules = QgsRuleBasedRenderer.Rule(None)
+        spill = QgsMarkerSymbol.createSimple(
+            {"name": "triangle", "color": "20,120,60", "size": "3.2", "outline_style": "no"}
+        )
+        rules.appendChild(QgsRuleBasedRenderer.Rule(spill, 0, 0, "\"role\" = 'spill'", "Spill"))
+        ret = QgsMarkerSymbol.createSimple(
+            {"name": "square", "color": "20,70,140", "size": "2.8", "outline_style": "no"}
+        )
+        rules.appendChild(QgsRuleBasedRenderer.Rule(ret, 0, 0, "\"role\" = 'return'", "Return"))
+        points.setRenderer(QgsRuleBasedRenderer(rules))
+    group = qproject.layerTreeRoot().insertGroup(0, MANUAL_DAMS_GROUP)
     added = []
+    for layer in (crests, points):
+        if layer.featureCount() <= 0:
+            continue
+        qproject.addMapLayer(layer, False)
+        group.addLayer(layer)
+        added.append(layer)
+    if not added:
+        _remove_group(qproject, MANUAL_DAMS_GROUP)
+    return added
+
+
+def populate(qproject: QgsProject, project, result, add_basemap: bool = True) -> list:
+    """Add downloaded layers under the Raw data group. The model boundary stays in its own group."""
+    release_surfaces_layers(qproject, project)
+    added = _add_model_boundary(qproject, project)
 
     for i, vec in enumerate(result.boundary_files):
-        title = "Model boundary" if i == 0 and project.has_boundary else Path(vec).stem
-        layer = QgsVectorLayer(str(vec), title, "ogr")
-        if layer.isValid():
-            if layer.geometryType() == Qgis.GeometryType.Polygon:
-                colour = "26,150,65" if title == "Model boundary" else "90,90,90"
-                symbol = QgsFillSymbol.createSimple({"color": "0,0,0,0", "outline_color": colour, "outline_width": "0.8"})
-                layer.renderer().setSymbol(symbol)
-            qproject.addMapLayer(layer, False)
-            group.addLayer(layer)
-            added.append(layer)
+        if i == 0 and project.has_boundary:
+            continue
+        layer = QgsVectorLayer(str(vec), Path(vec).stem, "ogr")
+        if layer.isValid() and layer.geometryType() == Qgis.GeometryType.Polygon:
+            symbol = QgsFillSymbol.createSimple({"color": "0,0,0,0", "outline_color": "90,90,90", "outline_width": "0.6"})
+            layer.renderer().setSymbol(symbol)
+        placed = _add_raw(qproject, layer, True)
+        if placed is not None:
+            added.append(placed)
 
     ground_range = _min_max(result.outputs["ground_top"]) if "ground_top" in result.outputs else None
 
@@ -256,31 +524,93 @@ def populate(qproject: QgsProject, project, result, add_basemap: bool = True) ->
         shade_path = result.hillshades.get(key)
         if shade_path is not None:
             shade = _hillshade(shade_path, f"{title} hillshade")
-            if shade.isValid():
-                qproject.addMapLayer(shade, False)
-                group.addLayer(shade)
-                added.append(shade)
-        if key == "ground_top" and "ground_top_water_surface" in result.outputs:
-            title = "Ground surface with lake bottoms (bathymetry) (m)"
+            placed = _add_raw(qproject, shade, False)
+            if placed is not None:
+                added.append(placed)
         layer = QgsRasterLayer(str(path), title)
         if not layer.isValid():
             continue
         _smooth(layer)
         _pseudocolor(layer, ramp, invert, ground_range if key == "ground_top" else None)
-        qproject.addMapLayer(layer, False)
-        node = group.addLayer(layer)
-        if key in ("bedrock_bottom", "surficial_thickness"):
-            node.setItemVisibilityChecked(False)
-        added.append(layer)
-    added += _add_lake_layers(
-        qproject, group, result.outputs, result.lakes_file, "ground_top_water_surface", ground_range, ""
-    )
+        placed = _add_raw(qproject, layer, key == "ground_top")
+        if placed is not None:
+            added.append(placed)
+    water = result.outputs.get("ground_top_water_surface")
+    if water is not None and Path(water).exists():
+        layer = QgsRasterLayer(str(water), "Ground surface before bathymetry")
+        if layer.isValid():
+            _smooth(layer)
+            _pseudocolor(layer, "Spectral", True, ground_range)
+            placed = _add_raw(qproject, layer, False)
+            if placed is not None:
+                added.append(placed)
+    if result.lakes_file is not None and Path(result.lakes_file).exists():
+        layer = _lakes_layer(Path(result.lakes_file), "Lakes")
+        placed = _add_raw(qproject, layer, True)
+        if placed is not None:
+            added.append(placed)
+    depth = result.outputs.get("lake_depth")
+    if depth is not None and Path(depth).exists():
+        layer = QgsRasterLayer(str(depth), "Lake depth")
+        if layer.isValid():
+            _pseudocolor(layer, "Blues", False)
+            placed = _add_raw(qproject, layer, False)
+            if placed is not None:
+                added.append(placed)
+    added += _add_streams_layer(qproject, project)
+    added += _add_dam_layer(qproject, project)
+    added += add_rough_area_layers(qproject, project)
 
-    if add_basemap and not any(isinstance(l, QgsRasterLayer) and l.providerType() == "wms" and "openstreetmap" in l.source() for l in qproject.mapLayers().values()):
-        osm = QgsRasterLayer(OSM_URI, "OpenStreetMap", "wms")
-        if osm.isValid():
-            qproject.addMapLayer(osm, False)
-            root.addLayer(osm)
+    if add_basemap and not any(
+        isinstance(layer, QgsRasterLayer) and layer.name() == "OpenStreetMap" for layer in qproject.mapLayers().values()
+    ):
+        placed = add_reference_layer(qproject, "osm")
+        if placed is not None:
+            added.append(placed)
+    return added
+
+
+def add_rough_area_layers(qproject: QgsProject, project) -> list:
+    """Show the region of interest and the gauging stations saved inside it, under Raw data."""
+    from .flows import area_gauges_path
+
+    _remove_group(qproject, f"{project.name} project area")
+    added = []
+    rough = Path(project.rough_area_file) if project.rough_area_file else None
+    if rough is not None and rough.is_file():
+        layer = _outline(rough, "Region of interest", "30,90,200", "0.7")
+        placed = _add_raw(qproject, layer, True)
+        if placed is not None:
+            added.append(placed)
+    gauges = area_gauges_path(project)
+    if gauges.is_file():
+        layer = QgsVectorLayer(str(gauges), "Stream gauges", "ogr")
+        # An empty FeatureCollection has no geometry, so QGIS opens a valid layer
+        # whose renderer is None. setSymbol then raises and the download never starts.
+        if (
+            layer.isValid()
+            and layer.geometryType() == QgsWkbTypes.PointGeometry
+            and layer.renderer() is not None
+        ):
+            symbol = QgsMarkerSymbol.createSimple(
+                {"name": "circle", "color": "20,70,140", "size": "2.6", "outline_color": "255,255,255", "outline_width": "0.2"}
+            )
+            layer.renderer().setSymbol(symbol)
+            label = QgsPalLayerSettings()
+            label.enabled = True
+            label.isExpression = True
+            label.fieldName = (
+                "concat(\"station_name\", ' (', \"agency\", ')', "
+                "if(\"mean_m3s\" is null, '', concat(' ', format_number(\"mean_m3s\", 2), ' m3/s')))"
+            )
+            text = QgsTextFormat()
+            text.setSize(8)
+            label.setFormat(text)
+            layer.setLabeling(QgsVectorLayerSimpleLabeling(label))
+            layer.setLabelsEnabled(True)
+            placed = _add_raw(qproject, layer, True)
+            if placed is not None:
+                added.append(placed)
     return added
 
 
@@ -419,31 +749,15 @@ def release_dam_layers(qproject: QgsProject, project) -> None:
     from .dams import inventory_geojson
 
     _remove_group(qproject, dams_group_title(project))
+    _drop_named(qproject, "Dams and control structures")
     release_paths(qproject, (inventory_geojson(project),))
     _flush_layer_handles()
 
 
 def populate_dams(qproject: QgsProject, project) -> list:
-    """Add control structures: blue where a control stage is known, orange for location only."""
-    from .dams import inventory_geojson
-
-    path = inventory_geojson(project)
+    """Add control structures under Raw data: blue where a control stage is known, orange for location only."""
     release_dam_layers(qproject, project)
-    if not path.is_file():
-        return []
-    layer = QgsVectorLayer(str(path), dams_group_title(project), "ogr")
-    if not layer.isValid():
-        return []
-    rules = QgsRuleBasedRenderer.Rule(None)
-    known = QgsMarkerSymbol.createSimple({"name": "circle", "color": "20,70,140", "size": "3", "outline_style": "no"})
-    rules.appendChild(QgsRuleBasedRenderer.Rule(known, 0, 0, '"control_m" IS NOT NULL', "Control stage known"))
-    location = QgsMarkerSymbol.createSimple({"name": "circle", "color": "200,90,20", "size": "2.4", "outline_style": "no"})
-    rules.appendChild(QgsRuleBasedRenderer.Rule(location, 0, 0, '"control_m" IS NULL', "Location only"))
-    layer.setRenderer(QgsRuleBasedRenderer(rules))
-    group = qproject.layerTreeRoot().insertGroup(0, dams_group_title(project))
-    qproject.addMapLayer(layer, False)
-    group.addLayer(layer)
-    return [layer]
+    return _add_dam_layer(qproject, project)
 
 
 def write_qgz(project, result=None) -> Path:

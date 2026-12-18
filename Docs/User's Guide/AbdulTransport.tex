@@ -17,4 +17,10 @@ During the rainfall the \hgs\ outlet is more concentrated. At 3000~s the node me
     \caption{Outlet concentration for \texttt{abdul\_transport}. The band is the range of the 11 \hgs\ outlet nodes and the black line is their mean. The blue line is the area-weighted Outlet hydrograph from \texttt{usgs\_1}.}
     \label{fig:AbdulTransportOutlet}
 \end{figure}
+
+At 3000~s about 79\% of the rainwater is in the porous medium in \texttt{usgs\_1} and 78\% in \hgs. The rain solute in the ground is about 16.5 and 13.7, and the solute on the sheet is 0.75 and 1.45.
+
+Dispersion across the surface--groundwater connection uses the surface water flow velocity in \texttt{usgs\_1}. The dispersive conductance on a surface--groundwater face is that velocity times the coupling dispersivity of 1~m times the face area, divided by half the thickness of the top \gwf\ cell (about 0.05~m). \hgs\ forms the dual-node solute exchange from the vertical exchange velocity times the same dispersivity, divided by the coupling length of 0.1~m.
+
+At 3000~s the vertical exchange velocity is about $1 \times 10^{-6}$~m/s, and the dispersive and advective solute exchanges in \hgs\ are of the same order. Where the sheet is moving, the surface water flow velocity is much larger, so \texttt{usgs\_1} mixes more rain solute into the porous medium.
 \clearpage

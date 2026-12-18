@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +51,7 @@ SNAP_M = 1.0
 JOIN_M = 50.0
 GAP_M = 300.0
 OUTLET_M = 1000.0
+RAW_MIN_COMPONENT_M = 200.0  # drop unnamed raw groups shorter than this
 NAME_SHARE = 0.3
 OSM_TILE_DEG = 0.5
 OSM_SPLITS = 2
@@ -258,6 +260,7 @@ def osm_lines(
                 f'[out:json][timeout:180];way["waterway"~"^({kinds})$"]{overpass_area(tile)};out tags geom;',
                 "waterway",
                 read_timeout=240,
+                log=log,
             )
         except RuntimeError:
             if depth >= OSM_SPLITS:
@@ -383,6 +386,7 @@ class _Edge:
     name: str
     path_id: str
     length: float
+    line_index: int = -1  # index into the lines passed to _edges
 
 
 def _edges(lines: list[RawLine]) -> list[_Edge]:
@@ -404,7 +408,7 @@ def _edges(lines: list[RawLine]) -> list[_Edge]:
         return node_id.setdefault(k, len(node_id))
 
     edges: list[_Edge] = []
-    for ln in lines:
+    for index, ln in enumerate(lines):
         keys = [key(p) for p in ln.coords]
         start = 0
         for i in range(1, len(keys)):
@@ -412,7 +416,7 @@ def _edges(lines: list[RawLine]) -> list[_Edge]:
                 seg = ln.coords[start : i + 1]
                 if keys[start] != keys[i]:
                     length = float(np.hypot(*np.diff(seg, axis=0).T).sum())
-                    edges.append(_Edge(nid(keys[start]), nid(keys[i]), seg, ln.name, ln.path_id, length))
+                    edges.append(_Edge(nid(keys[start]), nid(keys[i]), seg, ln.name, ln.path_id, length, index))
                 start = i
     return edges
 
@@ -715,6 +719,64 @@ def rank(
     return out, warnings
 
 
+# ---------------------------------------------------------------- length default
+
+
+LEGACY_MIN_LENGTH_KM = 5.0  # StreamOptions default; dialogs treat this as "use the boundary area"
+
+
+def default_min_length_km(area_km2: float | None) -> float:
+    """10% of the square root of the model-boundary area.
+
+    ``area_km2`` is in square kilometres, so the square root is already kilometres.
+    Rounded to 0.1 km. A missing or empty area yields 0.1 km.
+    """
+    if area_km2 is None or area_km2 <= 0:
+        return 0.1
+    return max(0.1, round(0.1 * math.sqrt(float(area_km2)), 1))
+
+
+def resolve_min_length_km(stored: float | None, area_km2: float | None) -> float:
+    """Keep a chosen length. The old 5 km default, or no stored length, follows the boundary area."""
+    if stored is not None and abs(float(stored) - LEGACY_MIN_LENGTH_KM) > 1e-6:
+        return float(stored)
+    return default_min_length_km(area_km2)
+
+
+def project_boundary_area_km2(project) -> float | None:
+    """Plan area of the model boundary, or ``None`` when that file is not on disk."""
+    path = getattr(project, "boundary_file", None)
+    if not path or not Path(path).is_file():
+        return None
+    return bnd.boundary_area_km2(Path(path), project.epsg)
+
+
+def min_length_tooltip(area_km2: float | None) -> str:
+    """Spin-box tip: the formula and the area it used."""
+    length = default_min_length_km(area_km2)
+    if area_km2 is None or area_km2 <= 0:
+        return (
+            "Streams shorter than this inside the boundary are left out. "
+            f"With no model boundary the default is {length:.1f} km."
+        )
+    return (
+        "Streams shorter than this inside the boundary are left out. "
+        f"Default is 10% of the square root of the model-boundary area "
+        f"({area_km2:.0f} km2 → {length:.1f} km)."
+    )
+
+
+def min_length_log(length_km: float, area_km2: float | None) -> str:
+    """One log line for the length actually used to rank streams."""
+    if (
+        area_km2 is not None
+        and area_km2 > 0
+        and abs(float(length_km) - default_min_length_km(area_km2)) < 0.051
+    ):
+        return f"Minimum stream length {length_km:.1f} km (10% of sqrt({area_km2:.0f} km2))"
+    return f"Minimum stream length {length_km:.1f} km"
+
+
 # ---------------------------------------------------------------- driver
 
 
@@ -729,6 +791,7 @@ def find_streams(
 ) -> StreamNetwork:
     """Streams inside ``polygon`` (project CRS) from the source in ``opts`` (``auto`` tries the online sources)."""
     is_canceled = is_canceled or (lambda: False)
+    log(min_length_log(opts.min_length_km, project_boundary_area_km2(project)))
     bbox = _geo_bbox(polygon, project.epsg)
     cache = project.downloads_dir
     errors: list[str] = []
@@ -763,6 +826,200 @@ def find_streams(
         log(net.describe())
         return net
     raise RuntimeError("No streams found inside the boundary" + (": " + "; ".join(errors) if errors else ""))
+
+
+def raw_streams_path(project) -> Path:
+    """Unranked stream lines downloaded for the region of interest."""
+    return Path(project.output_path) / "1_data" / "streams" / "raw_streams.geojson"
+
+
+def _outline_polygon(path: Path, epsg: int):
+    """Shapely polygon of an outline file, in ``epsg``."""
+    geom = shapely.make_valid(shapely.wkt.loads(bnd.boundary_wkt(path, epsg)))
+    polys = [g for g in getattr(geom, "geoms", [geom]) if g.geom_type in ("Polygon", "MultiPolygon")]
+    if not polys:
+        raise ValueError(f"No polygon in {path}")
+    return shapely.unary_union(polys)
+
+
+def _line_parts(geom) -> list:
+    if geom.is_empty:
+        return []
+    kind = geom.geom_type
+    if kind == "LineString":
+        return [geom]
+    if kind == "MultiLineString":
+        return [part for part in geom.geoms if not part.is_empty]
+    if kind == "GeometryCollection":
+        parts: list = []
+        for child in geom.geoms:
+            parts.extend(_line_parts(child))
+        return parts
+    return []
+
+
+def write_raw_streams(lines: list[RawLine], path: Path, epsg: int, polygon, source: str) -> int:
+    """Clip ``lines`` to ``polygon`` and write them as GeoJSON. Returns the number of parts written."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    driver = ogr.GetDriverByName("GeoJSON")
+    dataset = driver.CreateDataSource(str(path))
+    spatial = osr.SpatialReference()
+    spatial.ImportFromEPSG(epsg)
+    spatial.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    layer = dataset.CreateLayer("streams", spatial, ogr.wkbLineString)
+    layer.CreateField(ogr.FieldDefn("name", ogr.OFTString))
+    layer.CreateField(ogr.FieldDefn("source", ogr.OFTString))
+    definition = layer.GetLayerDefn()
+    count = 0
+    for line in lines:
+        if len(line.coords) < 2:
+            continue
+        crossed = LineString([(float(x), float(y)) for x, y in line.coords]).intersection(polygon)
+        for part in _line_parts(crossed):
+            if part.length < 1.0:
+                continue
+            feature = ogr.Feature(definition)
+            feature.SetField("name", line.name)
+            feature.SetField("source", source)
+            geometry = ogr.Geometry(ogr.wkbLineString)
+            for x, y in part.coords:
+                geometry.AddPoint_2D(float(x), float(y))
+            feature.SetGeometry(geometry)
+            layer.CreateFeature(feature)
+            count += 1
+    dataset = None
+    return count
+
+
+def screen_raw_lines(lines: list[RawLine]) -> list[RawLine]:
+    """Drop unnamed groups shorter than ``RAW_MIN_COMPONENT_M``.
+
+    Judged on the downloaded lines, before the region clip. A group is an undirected
+    component after the ``SNAP_M`` snap in ``_edges``, plus a bridge where a line's end
+    lies within ``JOIN_M`` of another line. ``GAP_M`` is not used: a blank name agrees
+    with every stream, so that join would keep a ditch that never meets one.
+    """
+    if not lines:
+        return []
+    parent = list(range(len(lines)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i: int, j: int) -> None:
+        a, b = find(i), find(j)
+        if a != b:
+            parent[b] = a
+
+    edges = _edges(lines)
+    if edges:
+        first_at: dict[int, int] = {}
+        for edge in edges:
+            if edge.line_index < 0:
+                continue
+            for node in (edge.a, edge.b):
+                other = first_at.get(node)
+                if other is None:
+                    first_at[node] = edge.line_index
+                else:
+                    union(other, edge.line_index)
+        geoms = [LineString(edge.coords) for edge in edges]
+        tree = shapely.STRtree(geoms)
+        for edge in edges:
+            if edge.line_index < 0:
+                continue
+            for xy in (edge.coords[0], edge.coords[-1]):
+                for hit in tree.query(shapely.Point(xy), predicate="dwithin", distance=JOIN_M):
+                    other = edges[int(hit)].line_index
+                    if other >= 0:
+                        union(edge.line_index, other)
+
+    lengths = [0.0] * len(lines)
+    named = [False] * len(lines)
+    for index, line in enumerate(lines):
+        root = find(index)
+        if len(line.coords) >= 2:
+            lengths[root] += float(np.hypot(*np.diff(line.coords, axis=0).T).sum())
+        if line.name.strip():
+            named[root] = True
+    return [
+        line
+        for index, line in enumerate(lines)
+        if named[find(index)] or lengths[find(index)] >= RAW_MIN_COMPONENT_M
+    ]
+
+
+def download_raw_streams(
+    project,
+    outline: Path,
+    log: Callable[[str], None] = print,
+    refresh: bool = False,
+    is_canceled: Callable[[], bool] | None = None,
+) -> Path | None:
+    """Online stream lines inside ``outline``, unranked. The first source that has lines is kept.
+
+    Ontario Hydro Network, then NHDPlus HR, then OpenStreetMap. DEM extraction stays on the mesh step.
+    Unnamed groups shorter than ``RAW_MIN_COMPONENT_M`` that never join a stream are left out
+    before the lines are clipped to the outline.
+    """
+    from .project import StreamOptions
+
+    is_canceled = is_canceled or (lambda: False)
+    polygon = _outline_polygon(Path(outline), project.epsg)
+    options = StreamOptions(source="auto", include_canals=True)
+    bbox = _geo_bbox(polygon, project.epsg)
+    cache = project.downloads_dir
+    cache.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
+    for source in _source_order(options, bbox):
+        if source == "dem":
+            continue
+        if is_canceled():
+            raise InterruptedError("Run canceled")
+        log(f"Streams: trying {SOURCE_LABELS[source]}")
+        try:
+            if source == "ohn":
+                lines = ohn_lines(bbox, project.epsg, cache, refresh, log, is_canceled)
+            elif source == "nhdplus":
+                lines = nhd_lines(bbox, project.epsg, options.include_canals, cache, refresh, log, is_canceled)
+            else:
+                lines = osm_lines(bbox, project.epsg, options.include_canals, cache, refresh, log, is_canceled)
+        except InterruptedError:
+            raise
+        except Exception as exc:  # noqa: BLE001 (try the next source)
+            errors.append(f"{SOURCE_LABELS[source]}: {exc}")
+            log(f"  {SOURCE_LABELS[source]} failed: {exc}")
+            continue
+        if not lines:
+            log(f"  {SOURCE_LABELS[source]}: no lines in this area")
+            continue
+        # Length is the downloaded line, not the piece left inside the outline.
+        kept = screen_raw_lines(lines)
+        left_out = len(lines) - len(kept)
+        if left_out:
+            log(
+                f"  {SOURCE_LABELS[source]}: {left_out} unnamed line(s) shorter than {RAW_MIN_COMPONENT_M:g} m "
+                "and not joined to a stream were left out"
+            )
+        if not kept:
+            continue
+        path = raw_streams_path(project)
+        count = write_raw_streams(kept, path, project.epsg, polygon, source)
+        if count == 0:
+            log(f"  {SOURCE_LABELS[source]}: lines fall outside the region of interest")
+            continue
+        log(f"Streams: {count} unranked line(s) from {SOURCE_LABELS[source]}")
+        log(f"  {path}")
+        if errors:
+            log("Skipped stream sources: " + "; ".join(errors))
+        return path
+    log("Streams: no online lines in this area" + (f" ({'; '.join(errors)})" if errors else ""))
+    return None
 
 
 def write_streams(network: StreamNetwork, path: Path, epsg: int, layer_name: str = "streams") -> Path:
